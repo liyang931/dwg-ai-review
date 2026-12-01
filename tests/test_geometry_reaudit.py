@@ -1,5 +1,6 @@
 """Counterexamples discovered by reviewing the green 148-test baseline."""
 import sys
+import math
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -35,7 +36,7 @@ class TestGapTopology(unittest.TestCase):
         self.assertEqual(self.gaps(s),[])
 
 
-class TestCorridorProjection(unittest.TestCase):
+class TestCorridorDistance(unittest.TestCase):
     def test_endpoint_and_pair_order_invariant(self):
         a=((0,0),(5000,0))
         b=((0,1000),(5000,950))
@@ -46,7 +47,33 @@ class TestCorridorProjection(unittest.TestCase):
             values.append(r[0])
         for v in values:
             self.assertAlmostEqual(v,values[0],places=8)
-        self.assertAlmostEqual(values[0],949.9525,places=3)
+        # Independent analytic oracle: all points of b have y >= 950;
+        # b's right endpoint is exactly 950 mm above a's right endpoint.
+        self.assertAlmostEqual(values[0],950.0,places=8)
+
+    def test_rotation_and_translation_invariant(self):
+        a=((0,0),(5000,0))
+        b=((0,1000),(5000,950))
+        angle=math.radians(37)
+        def transform(p):
+            x,y=p
+            return (10000+x*math.cos(angle)-y*math.sin(angle),
+                    -20000+x*math.sin(angle)+y*math.cos(angle))
+        r=find_corridors([tuple(map(transform,a)),tuple(map(transform,b))],
+                         0,3000,2000,1)
+        self.assertEqual(len(r),1)
+        self.assertAlmostEqual(r[0],950.0,places=7)
+
+    def test_disjoint_projection_excluded(self):
+        self.assertEqual(find_corridors([((0,0),(5000,0)),
+                                         ((6000,950),(11000,950))],
+                                        0,3000,2000,1),[])
+
+    def test_threshold_range_uses_unrounded_distance(self):
+        s=[((0,0),(5000,0)),((0,950.01),(5000,949.96))]
+        self.assertEqual(find_corridors(s,950,3000,2000,1),[])
+        r=find_corridors(s,0,3000,2000,1)
+        self.assertAlmostEqual(r[0],949.96,places=8)
 
     def test_crossing_not_corridor(self):
         self.assertEqual(find_corridors([((0,0),(5000,0)),

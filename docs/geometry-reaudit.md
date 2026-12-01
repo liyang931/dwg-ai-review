@@ -30,3 +30,7 @@ implementation, near-collinear ambiguity, CAD unit/semantic identity,
 partial overlap/intervening obstacles and real egress path. Full audit not
 claimed. Before adding semantic room/door connectivity, verify CI and test
 against authorized multi-object drawings.
+
+## Follow-up CI failure and correction
+
+CI run https://github.com/liyang931/dwg-ai-review/actions/runs/46589950436 failed exactly one of 158 unit tests on both Python versions. The old assertion 949.9525 mm was not the implemented projected-span value (950.0474988125592 mm). Rather than merely matching the old output, change the screening contract to symmetric finite-segment Euclidean minimum distance using Shapely LineString.distance, requiring sufficient longitudinal overlap in both directions. In the fixture, segment A spans x=0..5000 at y=0; segment B has y>=950 and its right endpoint is (5000,950). Therefore 950 mm is the exact analytic minimum: no pair can be closer and the right endpoints attain it. This is not a GB threshold or actual corridor width. Add rotation/translation, non-overlap, and unrounded range boundary tests. Do not change the 18-scenario benchmark labels or disable any failing test. The existing narrow corridor candidate window remains a known limitation.

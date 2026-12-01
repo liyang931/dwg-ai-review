@@ -3,7 +3,7 @@
 用途：
     在 WALL 图层上线段中做两类确定性量测，并与 --min-width 对比：
     (a) 门洞净宽：共线墙段之间的缺口长度；
-    (b) 走道净宽：平行墙线之间的垂向距离。
+    (b) 走道净宽：近似平行有限墙线段之间的最短距离。
 
 量测方法（输出中同样写明）：
     (a) 门洞：取 WALL 图层上线段两两配对，若方向夹角 < 1° 且垂向偏移
@@ -11,8 +11,8 @@
         一个门洞，缺口长度是墙线间几何量，不是有效通行净宽。名义宽取缺口中点 1.5m 内最近的
         INSERT 图块，若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
         名义宽 = 前两位数字 × 100mm；否则名义宽记“未提供”。
-    (b) 走道：取 WALL 图层上平行线段对，方向夹角 < 1°，垂向距离
-        1000–3000mm，且沿线重叠投影长度 > 2000mm，重叠区间内最小投影垂距为候选几何值。
+    (b) 走道：取 WALL 图层上近似平行线段对，方向夹角 < 1°，有限线段最短距离
+        1000–3000mm，且双向纵向投影重叠均 > 2000mm。该距离只是候选几何量。
 
     小于常规缺口下限但存在近距离匹配门图块时，也纳入候选筛查。
     名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，
@@ -67,8 +67,8 @@ DOOR_BLOCK_RE = re.compile(r"^M(\d{2})(\d{2})$")
 METHOD_TEXT = (
     "量测方法：(a) 门洞净宽——WALL 图层上共线（方向夹角 < 1°、垂向偏移 < 50mm）"
     "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度是墙线间几何量，不是有效通行净宽；"
-    "(b) 走道净宽——WALL 图层上平行线段对（方向夹角 < 1°）的垂向距离"
-    "（1000–3000mm），且沿线重叠投影长度 > 2000mm，取重叠区间最小投影垂距。"
+    "(b) 走道净宽——WALL 图层上近似平行线段对（方向夹角 < 1°）的有限线段最短距离"
+    "（1000–3000mm），且双向纵向投影重叠均 > 2000mm；不是实际通行净宽。"
     "名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，"
     "请改图块属性或 --door-pattern。"
 )
@@ -183,37 +183,35 @@ def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol, with_i
 
 
 def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol, with_indices=False):
-    """Candidate minimum normal separation over the common projected span.
+    """Screen near-parallel finite segments with symmetric overlap eligibility.
 
-    Canonical reference segment avoids dependence on input pair or endpoint
-    order. For near-parallel walls this is a projected screening quantity,
-    not a measured traversable corridor. Crossing pairs are not corridors.
+    The reported quantity is the Euclidean minimum separation of two finite
+    segments, not normal clearance along a walking path or actual clear width.
+    Both longitudinal projection overlaps must exceed overlap_min. GEOS
+    computes segment distance without selecting an arbitrary reference wall.
     """
     widths = []
+    lines = [LineString(s) for s in segments]
     for i in range(len(segments)):
+        p1,p2 = segments[i]
+        d1,l1 = _direction(p1,p2)
+        if d1 is None:
+            continue
         for j in range(i+1,len(segments)):
-            pair = [tuple(sorted(segments[k])) for k in (i,j)]
-            pair.sort(key=lambda s: (-math.dist(*s),s))
-            (p1,p2),(q1,q2) = pair
-            d1,l1 = _direction(p1,p2)
-            d2,_ = _direction(q1,q2)
-            if d1 is None or d2 is None:
+            q1,q2 = segments[j]
+            d2,l2 = _direction(q1,q2)
+            if d2 is None:
                 continue
             if _angle_diff(_angle_deg(d1),_angle_deg(d2)) >= angle_tol:
                 continue
-            t1,t2 = _project(q1,p1,d1),_project(q2,p1,d1)
-            lo,hi = max(0,min(t1,t2)),min(l1,max(t1,t2))
-            if hi-lo <= overlap_min or t1 == t2:
+            t1,t2 = sorted((_project(q1,p1,d1),_project(q2,p1,d1)))
+            u1,u2 = sorted((_project(p1,q1,d2),_project(p2,q1,d2)))
+            overlap1 = min(l1,t2)-max(0,t1)
+            overlap2 = min(l2,u2)-max(0,u1)
+            if min(overlap1,overlap2) <= overlap_min:
                 continue
-            def signed(point):
-                return ((point[0]-p1[0])*d1[1]-(point[1]-p1[1])*d1[0])
-            z1,z2 = signed(q1),signed(q2)
-            a = z1+(z2-z1)*(lo-t1)/(t2-t1)
-            b = z1+(z2-z1)*(hi-t1)/(t2-t1)
-            if a*b <= 0:
-                continue
-            dist = min(abs(a),abs(b))
-            if not dist_min <= dist <= dist_max:
+            dist = lines[i].distance(lines[j])
+            if not math.isfinite(dist) or dist <= 0 or not dist_min <= dist <= dist_max:
                 continue
             widths.append((dist,i,j) if with_indices else dist)
     return widths
