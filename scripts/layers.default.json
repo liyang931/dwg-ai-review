@@ -1,1 +1,1 @@
-{"allowed_exact":["0"],"allowed_patterns":["^A-.*","^S-.*","^E-.*","^M-.*","^P-.*","^H-.*","^G-.*","^W-.*","^D-.*"]}
+{"allowed_exact":["0"],"allowed_patterns":["^A-.*","^S-.*","^E-.*","^M-.*","^P-.*","^H-.*","^G-.*","^W-.*","^D-.*"],"roles":{"block_names":{"EXIT-DOOR":"疏散门","FIRE-DOOR":"疏散门"},"block_patterns":[{"pattern":"^M\\d{4}$","role":"普通门"}],"layer_patterns":[{"pattern":"防火墙|FIRE.?WALL","role":"防火墙"},{"pattern":"洁净|CLEAN","role":"洁净隔墙"},{"pattern":"疏散|EXIT","role":"疏散门"},{"pattern":"墙|WALL","role":"普通墙"},{"pattern":"门|DOOR","role":"普通门"}]}}
