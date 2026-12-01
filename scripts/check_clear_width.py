@@ -12,7 +12,7 @@
         INSERT 图块，若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
         名义宽 = 前两位数字 × 100mm；否则名义宽记“未提供”。
     (b) 走道：取 WALL 图层上平行线段对，方向夹角 < 1°，垂向距离
-        1000–3000mm，且沿线重叠投影长度 > 2000mm，垂向距离即走道净宽。
+        1000–3000mm，且沿线重叠投影长度 > 2000mm，重叠区间内最小投影垂距为候选几何值。
 
     小于常规缺口下限但存在近距离匹配门图块时，也纳入候选筛查。
     名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，
@@ -55,6 +55,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from shapely.geometry import LineString, box
+from shapely.strtree import STRtree
 from wall_geometry import extract_wall_segments
 from dwg_common import (iter_inserts, load_dxf,
                         geometry_input_reasons, unknown_geometry)
@@ -66,7 +68,7 @@ METHOD_TEXT = (
     "量测方法：(a) 门洞净宽——WALL 图层上共线（方向夹角 < 1°、垂向偏移 < 50mm）"
     "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度是墙线间几何量，不是有效通行净宽；"
     "(b) 走道净宽——WALL 图层上平行线段对（方向夹角 < 1°）的垂向距离"
-    "（1000–3000mm），且沿线重叠投影长度 > 2000mm。"
+    "（1000–3000mm），且沿线重叠投影长度 > 2000mm，取重叠区间最小投影垂距。"
     "名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，"
     "请改图块属性或 --door-pattern。"
 )
@@ -114,9 +116,36 @@ def _perp_distance(point, origin, direction):
     )
 
 
+def gap_is_occupied(segments, tree, i, j, origin, direction, start, end):
+    """Reject a non-adjacent pair if a third collinear wall occupies its gap.
+
+    The small epsilon is for numerical coincidence only, not construction
+    tolerance. Near-but-distinct wall lines are not assumed to fill the gap.
+    """
+    eps = 1e-6
+    a = (origin[0]+direction[0]*start, origin[1]+direction[1]*start)
+    b = (origin[0]+direction[0]*end, origin[1]+direction[1]*end)
+    envelope = box(min(a[0],b[0])-eps, min(a[1],b[1])-eps,
+                   max(a[0],b[0])+eps, max(a[1],b[1])+eps)
+    for k in tree.query(envelope):
+        if k == i or k == j:
+            continue
+        u,v = segments[k]
+        if max(_perp_distance(u,origin,direction),
+               _perp_distance(v,origin,direction)) > eps:
+            continue
+        lo,hi = sorted((_project(u,origin,direction),_project(v,origin,direction)))
+        if min(hi,end)-max(lo,start) > eps:
+            return True
+    return False
+
+
 def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol, with_indices=False):
     """找共线墙段之间的缺口，返回 [(缺口长度, 缺口中点 (x, y)), ...]。"""
     openings = []
+    if not segments:
+        return openings
+    tree = STRtree([LineString(s) for s in segments])
     for i in range(len(segments)):
         p1, p2 = segments[i]
         d1, _ = _direction(p1, p2)
@@ -145,6 +174,8 @@ def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol, with_i
                 continue  # 投影重叠，无缺口
             if not (gap_min <= gap <= gap_max):
                 continue
+            if gap_is_occupied(segments, tree, i, j, p1, d1, gap_start, gap_end):
+                continue
             mid_t = (gap_start + gap_end) / 2.0
             mid = (p1[0] + d1[0] * mid_t, p1[1] + d1[1] * mid_t)
             openings.append((gap, mid, i, j) if with_indices else (gap, mid))
@@ -152,30 +183,39 @@ def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol, with_i
 
 
 def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol, with_indices=False):
-    """找平行墙线对，返回 [垂向距离, ...]（去重：同一对线段只计一次）。"""
+    """Candidate minimum normal separation over the common projected span.
+
+    Canonical reference segment avoids dependence on input pair or endpoint
+    order. For near-parallel walls this is a projected screening quantity,
+    not a measured traversable corridor. Crossing pairs are not corridors.
+    """
     widths = []
     for i in range(len(segments)):
-        p1, p2 = segments[i]
-        d1, _ = _direction(p1, p2)
-        if d1 is None:
-            continue
-        a1 = _angle_deg(d1)
-        for j in range(i + 1, len(segments)):
-            q1, q2 = segments[j]
-            d2, _ = _direction(q1, q2)
-            if d2 is None:
+        for j in range(i+1,len(segments)):
+            pair = [tuple(sorted(segments[k])) for k in (i,j)]
+            pair.sort(key=lambda s: (-math.dist(*s),s))
+            (p1,p2),(q1,q2) = pair
+            d1,l1 = _direction(p1,p2)
+            d2,_ = _direction(q1,q2)
+            if d1 is None or d2 is None:
                 continue
-            if _angle_diff(a1, _angle_deg(d2)) >= angle_tol:
+            if _angle_diff(_angle_deg(d1),_angle_deg(d2)) >= angle_tol:
                 continue
-            dist = _perp_distance(q1, p1, d1)
-            if not (dist_min <= dist <= dist_max):
+            t1,t2 = _project(q1,p1,d1),_project(q2,p1,d1)
+            lo,hi = max(0,min(t1,t2)),min(l1,max(t1,t2))
+            if hi-lo <= overlap_min or t1 == t2:
                 continue
-            t1 = sorted((_project(p1, p1, d1), _project(p2, p1, d1)))
-            t2 = sorted((_project(q1, p1, d1), _project(q2, p1, d1)))
-            overlap = min(t1[1], t2[1]) - max(t1[0], t2[0])
-            if overlap <= overlap_min:
+            def signed(point):
+                return ((point[0]-p1[0])*d1[1]-(point[1]-p1[1])*d1[0])
+            z1,z2 = signed(q1),signed(q2)
+            a = z1+(z2-z1)*(lo-t1)/(t2-t1)
+            b = z1+(z2-z1)*(hi-t1)/(t2-t1)
+            if a*b <= 0:
                 continue
-            widths.append((dist, i, j) if with_indices else dist)
+            dist = min(abs(a),abs(b))
+            if not dist_min <= dist <= dist_max:
+                continue
+            widths.append((dist,i,j) if with_indices else dist)
     return widths
 
 

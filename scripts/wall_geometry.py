@@ -5,6 +5,7 @@ LWPOLYLINE, ultimately on the model XY plane. INSERT instance lineage is
 preserved; no explode, no destructive CAD editing, no wall-face inference.
 """
 import math
+from ezdxf.xclip import XClip
 
 MAX_DEPTH = 16
 MAX_VISITS = 100000
@@ -55,8 +56,14 @@ def extract_wall_segments(doc, layer):
                 if block is None or block.block_record.is_xref:
                     reasons.append(label + " missing block or external reference")
                     continue
+                # Even a disabled clipping path is outside the current
+                # normalized-view contract; do not silently expand it.
+                if XClip(entity).has_clipping_path:
+                    reasons.append(label + " XCLIP boundary unsupported")
+                    continue
                 scale = (entity.dxf.xscale, entity.dxf.yscale, entity.dxf.zscale)
-                if (entity.mcount != 1
+                if (entity.dxf.row_count != 1 or entity.dxf.column_count != 1
+                        or entity.mcount != 1
                         or tuple(entity.dxf.extrusion) != (0, 0, 1)
                         or not all(math.isfinite(v) and v != 0 for v in scale)
                         or not math.isclose(abs(scale[0]), abs(scale[1]), rel_tol=1e-12, abs_tol=0)

@@ -29,3 +29,5 @@ The frozen 18-scenario benchmark is not relabeled or enlarged this round.
 New dedicated regression tests cover nesting, translation, rotation, base
 point, scale, repeated instances, inheritance and rejection cases. No claims
 about real-project recall improvement until independently tested.
+
+Follow-up audit: reachable INSERT with any XCLIP path and any non-single row/column count now fail closed. Source locator in SVG tooltip includes insertion chain. Disabled clipping paths are conservatively rejected too; no view-dependent clipping is implemented.

@@ -83,11 +83,14 @@ def render_candidate(candidate, threshold, drawing_sha256):
         a,b=map(xy,source["endpoints_xy_mm"])
         line=node(root,"line",x1=a[0],y1=a[1],x2=b[0],y2=b[1],
                   stroke="#344054",stroke_width=4,stroke_linecap="round")
-        node(line,"title").text=f"Source {idx+1}: handle {source['handle']}"
+        path = source.get("insert_path", [])
+        lineage = "/".join(str(item["insert_handle"]) for item in path)
+        locator = (lineage + "/" if lineage else "") + str(source["handle"])
+        node(line,"title").text=f"Source {idx+1}: {locator}; segment {source.get('segment_index')}"
         for x,y in (a,b):
             node(root,"circle",cx=x,cy=y,r=3,fill="#667085")
         label(root,24,385+idx*19,
-              f"Source {idx+1}: handle {str(source['handle'])[:40]}, segment {source.get('segment_index')}",
+              f"Source {idx+1}: {locator[:55]}, segment {source.get('segment_index')}",
               font_size=12,fill="#344054")
     # Highlight actual gap midpoint when present; never invent a dimension
     # arrow for corridor pairs whose measurement endpoints are not recorded.

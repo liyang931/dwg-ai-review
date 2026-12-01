@@ -31,3 +31,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 需要复核净宽候选的空间位置时，可在本地执行 python scripts/render_width_evidence.py drawing.dxf evidence.svg --min-width 900 --kind door --index 0（阈值仅示例）。程序重新执行筛查并绑定源文件哈希及图元句柄；输出是两个真实源线段的证据示意，不是原图截图、设计图或正式裁决。不得用生成图替代原图与坐标核对。参见 docs/procedural-visual-review.md。
 
 嵌套墙线源定位使用 insert_path＋handle＋segment_index（限同一图纸版本），不能仅用块定义句柄当作构件实例。先核对图层0继承和坐标变换；遇阵列、循环、倾斜、非等比缩放或超预算返回 UNKNOWN。
+
+若块存在 XCLIP 裁剪路径或阵列行列数不为1，当前净宽筛查必须待核实。墙段缺口应先检查间隔内是否被其他共线墙段占据；走道候选采用重叠区间的最小投影垂距，仍不是实际通行净宽。
