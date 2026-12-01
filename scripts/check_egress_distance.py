@@ -1,0 +1,271 @@
+"""疏散距离检查：房间最不利点到最近出口的直线距离 vs GB 50016 表 3.7.4。
+
+用途：
+    对 ROOM 图层上每个闭合房间，计算其全部顶点到 EXIT 图层上最近出口
+    的欧氏直线距离，取顶点最大值作为该房间最不利值；报告逐房间最不利值
+    与全图最大值，并与内置的 GB 50016 表 3.7.4 限值对比，超限记问题。
+
+内置限值（单位 m；限值须以项目采用的 GB 50016 官方版本核对）：
+    丙类 一级/二级：单层 80、多层 60、高层 40、地下 30
+    丙类 三级：单层 60、多层 40
+    甲类 一级/二级：单层 30、多层 25
+    乙类 一级/二级：单层 75、多层 50、高层 30
+    未列入上表的组合（如甲类三级、丙类三级高层）不在本表适用范围，
+    脚本退出码 2 并列出全部合法组合。
+
+输入约定：
+    - 图纸为 DXF 文件；房间为 ROOM 图层（可用 --room-layer 改名）上的
+      闭合 LWPOLYLINE；出口为 EXIT 图层（可用 --exit-layer 改名）上的
+      POINT 或 INSERT 的插入点。
+    - --category 仅接受 甲类 / 乙类 / 丙类；--fire-rating 仅接受
+      一级 / 二级 / 三级；--floors 仅接受 单层 / 多层 / 高层 / 地下。
+    - 距离单位为毫米；限值按米换算后对比。
+
+局限：
+    目前只算房间顶点，真实最不利点可能落在边上（TODO：边采样）。
+    直线距离不等于实际疏散路径长度（未绕墙、未走楼梯），本检查只是
+    快速筛查：直线距离已超限则一定超限，直线距离未超限仍需按规范
+    核对实际疏散路径；地下、高层等情形的楼梯间距离另按规范核查。
+
+用法：
+    check_egress_distance.py 图纸.dxf --category 丙类 --fire-rating 一级
+        --floors 多层 [--room-layer ROOM] [--exit-layer EXIT] [--json]
+
+退出码：
+    0 = 全部通过；1 = 发现问题（疏散距离超限）；
+    2 = 文件/参数错误（组合不在内置表中、未找到房间或出口等）。
+"""
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from dwg_common import load_dxf
+
+# GB 50016 表 3.7.4 疏散距离限值（单位：m）。
+# 注意：限值须以项目采用的 GB 50016 官方版本核对。
+LIMITS_M = {
+    ("丙类", "一级", "单层"): 80,
+    ("丙类", "一级", "多层"): 60,
+    ("丙类", "一级", "高层"): 40,
+    ("丙类", "一级", "地下"): 30,
+    ("丙类", "二级", "单层"): 80,
+    ("丙类", "二级", "多层"): 60,
+    ("丙类", "二级", "高层"): 40,
+    ("丙类", "二级", "地下"): 30,
+    ("丙类", "三级", "单层"): 60,
+    ("丙类", "三级", "多层"): 40,
+    ("甲类", "一级", "单层"): 30,
+    ("甲类", "一级", "多层"): 25,
+    ("甲类", "二级", "单层"): 30,
+    ("甲类", "二级", "多层"): 25,
+    ("乙类", "一级", "单层"): 75,
+    ("乙类", "一级", "多层"): 50,
+    ("乙类", "一级", "高层"): 30,
+    ("乙类", "二级", "单层"): 75,
+    ("乙类", "二级", "多层"): 50,
+    ("乙类", "二级", "高层"): 30,
+}
+
+LIMITATION_TEXT = (
+    "局限：目前只算房间顶点，真实最不利点可能落在边上（TODO：边采样）；"
+    "直线距离不等于实际疏散路径长度，本检查只是快速筛查，"
+    "直线距离未超限仍需按规范核对实际疏散路径。"
+    "限值须以项目采用的 GB 50016 官方版本核对。"
+)
+
+
+def list_legal_combinations():
+    """返回全部合法（类别，耐火等级，层数）组合的说明行。"""
+    lines = []
+    for category in ("甲类", "乙类", "丙类"):
+        for rating in ("一级", "二级", "三级"):
+            floors = sorted(
+                {f for (c, r, f) in LIMITS_M if c == category and r == rating}
+            )
+            if floors:
+                lines.append(
+                    f"  {category} / {rating}：{'、'.join(floors)}"
+                )
+    return lines
+
+
+def find_rooms(doc, room_layer):
+    """返回 [(房间序号, [(x, y), ...] 顶点列表), ...]，只取闭合 LWPOLYLINE。"""
+    rooms = []
+    for entity in doc.modelspace():
+        if entity.dxftype() != "LWPOLYLINE":
+            continue
+        if entity.dxf.layer != room_layer:
+            continue
+        if not entity.closed:
+            print(
+                f"警告：{room_layer} 图层上有未闭合的 LWPOLYLINE，已跳过。",
+                file=sys.stderr,
+            )
+            continue
+        points = [(p[0], p[1]) for p in entity.get_points(format="xy")]
+        if len(points) >= 3:
+            rooms.append((len(rooms) + 1, points))
+    return rooms
+
+
+def find_exits(doc, exit_layer):
+    """返回出口点列表 [(x, y), ...]：POINT 实体位置或 INSERT 插入点。"""
+    exits = []
+    for entity in doc.modelspace():
+        if entity.dxf.layer != exit_layer:
+            continue
+        if entity.dxftype() == "POINT":
+            loc = entity.dxf.location
+            exits.append((loc.x, loc.y))
+        elif entity.dxftype() == "INSERT":
+            pos = entity.dxf.insert
+            exits.append((pos.x, pos.y))
+    return exits
+
+
+def worst_vertex_distance(points, exits):
+    """房间最不利值：全部顶点到最近出口的欧氏直线距离的最大值（mm）。"""
+    worst = 0.0
+    for x, y in points:
+        nearest = min(
+            math.hypot(x - ex, y - ey) for ex, ey in exits
+        )
+        worst = max(worst, nearest)
+    return worst
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="检查房间最不利点到最近出口的直线距离是否超过 GB 50016 表 3.7.4 限值。"
+    )
+    parser.add_argument("dxf", help="DXF 图纸文件")
+    parser.add_argument(
+        "--category",
+        required=True,
+        choices=["甲类", "乙类", "丙类"],
+        help="火灾危险性类别：甲类 / 乙类 / 丙类",
+    )
+    parser.add_argument(
+        "--fire-rating",
+        required=True,
+        choices=["一级", "二级", "三级"],
+        help="耐火等级：一级 / 二级 / 三级",
+    )
+    parser.add_argument(
+        "--floors",
+        required=True,
+        choices=["单层", "多层", "高层", "地下"],
+        help="层数：单层 / 多层 / 高层 / 地下",
+    )
+    parser.add_argument(
+        "--room-layer", default="ROOM", help="房间所在图层，默认 ROOM"
+    )
+    parser.add_argument(
+        "--exit-layer", default="EXIT", help="出口所在图层，默认 EXIT"
+    )
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(argv)
+
+    key = (args.category, args.fire_rating, args.floors)
+    limit_m = LIMITS_M.get(key)
+    if limit_m is None:
+        print(
+            f"错误：组合 {args.category} / {args.fire_rating} / {args.floors} "
+            "不在内置的 GB 50016 表 3.7.4 限值表中。",
+            file=sys.stderr,
+        )
+        print("合法组合：", file=sys.stderr)
+        for line in list_legal_combinations():
+            print(line, file=sys.stderr)
+        return 2
+    limit_mm = limit_m * 1000.0
+
+    doc = load_dxf(args.dxf)
+    rooms = find_rooms(doc, args.room_layer)
+    exits = find_exits(doc, args.exit_layer)
+    if not rooms:
+        print(f"错误：{args.room_layer} 图层上未找到闭合的房间多段线。",
+              file=sys.stderr)
+        return 2
+    if not exits:
+        print(f"错误：{args.exit_layer} 图层上未找到出口（POINT 或 INSERT）。",
+              file=sys.stderr)
+        return 2
+
+    room_results = []
+    issues = []
+    overall_max = 0.0
+    for room_no, points in rooms:
+        worst = worst_vertex_distance(points, exits)
+        overall_max = max(overall_max, worst)
+        over = worst > limit_mm
+        room_results.append(
+            {
+                "room": room_no,
+                "worst_mm": round(worst, 1),
+                "worst_m": round(worst / 1000.0, 3),
+                "over_limit": over,
+            }
+        )
+        if over:
+            issues.append(
+                f"房间 {room_no} 最不利距离 {worst:.1f}mm（{worst / 1000:.2f}m）"
+                f"超过限值 {limit_m}m"
+            )
+
+    passed = not issues
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "passed": passed,
+                    "category": args.category,
+                    "fire_rating": args.fire_rating,
+                    "floors": args.floors,
+                    "limit_m": limit_m,
+                    "limit_note": "限值须以项目采用的 GB 50016 官方版本核对。",
+                    "limitation": LIMITATION_TEXT,
+                    "rooms": room_results,
+                    "overall_max_mm": round(overall_max, 1),
+                    "overall_max_m": round(overall_max / 1000.0, 3),
+                    "issues": issues,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(
+            f"图纸：{args.dxf}（{args.category} / {args.fire_rating} / {args.floors}，"
+            f"限值 {limit_m}m；限值须以项目采用的 GB 50016 官方版本核对）"
+        )
+        print(LIMITATION_TEXT)
+        for item in room_results:
+            flag = "（超限）" if item["over_limit"] else ""
+            print(
+                f"  房间 {item['room']}：最不利值 {item['worst_mm']}mm"
+                f"（{item['worst_m']}m）{flag}"
+            )
+        print(
+            f"全图最大值：{overall_max:.1f}mm（{overall_max / 1000:.2f}m）"
+            f"，限值 {limit_m}m"
+        )
+        if issues:
+            print("问题：")
+            for issue in issues:
+                print(f"  - {issue}")
+        else:
+            print("结论：全部通过，疏散距离未超限。")
+
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

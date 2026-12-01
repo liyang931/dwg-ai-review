@@ -1,0 +1,363 @@
+"""净宽量测：门洞净宽与走道净宽（单位 mm）。
+
+用途：
+    在 WALL 图层上线段中做两类确定性量测，并与 --min-width 对比：
+    (a) 门洞净宽：共线墙段之间的缺口长度；
+    (b) 走道净宽：平行墙线之间的垂向距离。
+
+量测方法（输出中同样写明）：
+    (a) 门洞：取 WALL 图层上线段两两配对，若方向夹角 < 1° 且垂向偏移
+        < 50mm 视为共线；沿线方向的缺口长度在 600–2000mm 之间时记为
+        一个门洞，缺口长度即实测净宽。名义宽取缺口中点 1.5m 内最近的
+        INSERT 图块，若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
+        名义宽 = 前两位数字 × 100mm；否则名义宽记“未提供”。
+    (b) 走道：取 WALL 图层上平行线段对，方向夹角 < 1°，垂向距离
+        1000–3000mm，且沿线重叠投影长度 > 2000mm，垂向距离即走道净宽。
+
+    名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，
+    请改图块属性或 --door-pattern。
+
+输入约定：
+    - 图纸为 DXF 文件；墙线须为 WALL 图层（可用 --wall-layer 改名）
+      上的 LINE 实体；门图块须为 INSERT 实体。
+    - 全部阈值（最小净宽、缺口范围、共线容差等）均可由命令行参数配置，
+      见 --help。
+
+局限：
+    - 只认 LINE 实体；墙若画成 LWPOLYLINE、多段线或填充，本脚本
+      读不到，会漏测（TODO：把 LWPOLYLINE 拆段后纳入量测）。
+    - 门洞只认“共线墙段留缺口”的画法；墙段画成单线加门图块、
+      或缺口两侧墙段不共线时，会漏测或误判，需人工复核。
+    - 走道只认“两条平行长墙线”的画法；走道两侧墙线分段、
+      断开或不等长时，可能重复报告同一走道，需人工去重。
+    - 实测净宽是墙线之间的几何距离，未扣除抹灰、踢脚等面层厚度；
+      实测比名义小 50mm 以上时只记一条提示（可能为框料扣除），
+      请人工确认，不直接判定为问题。
+
+用法：
+    check_clear_width.py 图纸.dxf [--min-width 900] [--wall-layer WALL]
+        [--gap-min 600] [--gap-max 2000] [--angle-tol 1]
+        [--offset-tol 50] [--corridor-min 1000] [--corridor-max 3000]
+        [--overlap-min 2000] [--insert-radius 1500] [--json]
+
+退出码：
+    0 = 全部通过；1 = 发现问题（实测净宽小于最小净宽）；
+    2 = 文件/参数错误。
+"""
+
+import argparse
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from dwg_common import iter_inserts, iter_lines, load_dxf
+
+# 门图块命名正则：M + 两位宽（×100mm）+ 两位高，如 M1021 -> 名义宽 1000mm
+DOOR_BLOCK_RE = re.compile(r"^M(\d{2})(\d{2})$")
+
+METHOD_TEXT = (
+    "量测方法：(a) 门洞净宽——WALL 图层上共线（方向夹角 < 1°、垂向偏移 < 50mm）"
+    "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度即实测净宽；"
+    "(b) 走道净宽——WALL 图层上平行线段对（方向夹角 < 1°）的垂向距离"
+    "（1000–3000mm），且沿线重叠投影长度 > 2000mm。"
+    "名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，"
+    "请改图块属性或 --door-pattern。"
+)
+
+
+def _segment(line):
+    """LINE 实体 -> ((x1, y1), (x2, y2))。"""
+    start = line.dxf.start
+    end = line.dxf.end
+    return (start.x, start.y), (end.x, end.y)
+
+
+def _direction(p1, p2):
+    """线段方向单位向量与长度。"""
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    length = math.hypot(dx, dy)
+    if length == 0:
+        return None, 0.0
+    return (dx / length, dy / length), length
+
+
+def _angle_deg(direction):
+    """方向向量 -> [0, 180) 度（直线无方向，故取模 180）。"""
+    return math.degrees(math.atan2(direction[1], direction[0])) % 180.0
+
+
+def _angle_diff(a1, a2):
+    """两方向角之差（模 180，取值 0–90）。"""
+    diff = abs(a1 - a2) % 180.0
+    return min(diff, 180.0 - diff)
+
+
+def _project(point, origin, direction):
+    """点沿 direction 的标量投影（相对 origin）。"""
+    return (point[0] - origin[0]) * direction[0] + (
+        point[1] - origin[1]
+    ) * direction[1]
+
+
+def _perp_distance(point, origin, direction):
+    """点到过 origin、方向为 direction 的直线的垂向距离（绝对值）。"""
+    return abs(
+        (point[0] - origin[0]) * direction[1]
+        - (point[1] - origin[1]) * direction[0]
+    )
+
+
+def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol):
+    """找共线墙段之间的缺口，返回 [(缺口长度, 缺口中点 (x, y)), ...]。"""
+    openings = []
+    for i in range(len(segments)):
+        p1, p2 = segments[i]
+        d1, _ = _direction(p1, p2)
+        if d1 is None:
+            continue
+        a1 = _angle_deg(d1)
+        for j in range(i + 1, len(segments)):
+            q1, q2 = segments[j]
+            d2, _ = _direction(q1, q2)
+            if d2 is None:
+                continue
+            if _angle_diff(a1, _angle_deg(d2)) >= angle_tol:
+                continue
+            # 两线段须共线：第二线段两端点到第一线段所在直线的垂向偏移
+            if max(
+                _perp_distance(q1, p1, d1), _perp_distance(q2, p1, d1)
+            ) >= offset_tol:
+                continue
+            t1 = sorted((_project(p1, p1, d1), _project(p2, p1, d1)))
+            t2 = sorted((_project(q1, p1, d1), _project(q2, p1, d1)))
+            if t2[0] >= t1[1]:
+                gap, gap_start, gap_end = t2[0] - t1[1], t1[1], t2[0]
+            elif t1[0] >= t2[1]:
+                gap, gap_start, gap_end = t1[0] - t2[1], t2[1], t1[0]
+            else:
+                continue  # 投影重叠，无缺口
+            if not (gap_min <= gap <= gap_max):
+                continue
+            mid_t = (gap_start + gap_end) / 2.0
+            mid = (p1[0] + d1[0] * mid_t, p1[1] + d1[1] * mid_t)
+            openings.append((round(gap, 1), (round(mid[0], 1), round(mid[1], 1))))
+    return openings
+
+
+def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol):
+    """找平行墙线对，返回 [垂向距离, ...]（去重：同一对线段只计一次）。"""
+    widths = []
+    for i in range(len(segments)):
+        p1, p2 = segments[i]
+        d1, _ = _direction(p1, p2)
+        if d1 is None:
+            continue
+        a1 = _angle_deg(d1)
+        for j in range(i + 1, len(segments)):
+            q1, q2 = segments[j]
+            d2, _ = _direction(q1, q2)
+            if d2 is None:
+                continue
+            if _angle_diff(a1, _angle_deg(d2)) >= angle_tol:
+                continue
+            dist = _perp_distance(q1, p1, d1)
+            if not (dist_min <= dist <= dist_max):
+                continue
+            t1 = sorted((_project(p1, p1, d1), _project(p2, p1, d1)))
+            t2 = sorted((_project(q1, p1, d1), _project(q2, p1, d1)))
+            overlap = min(t1[1], t2[1]) - max(t1[0], t2[0])
+            if overlap <= overlap_min:
+                continue
+            widths.append(round(dist, 1))
+    return widths
+
+
+def nearest_nominal_width(inserts, midpoint, radius):
+    """取缺口中点 radius 内最近的 INSERT 图块，解析名义宽。
+
+    返回 (名义宽 mm 或 None, 图块名或 None)；最近图块名不匹配
+    M + 四位数字时，名义宽记为 None（即“未提供”）。
+    """
+    best = None
+    best_dist = None
+    for insert in inserts:
+        pos = insert.dxf.insert
+        dist = math.hypot(pos.x - midpoint[0], pos.y - midpoint[1])
+        if dist <= radius and (best_dist is None or dist < best_dist):
+            best = insert
+            best_dist = dist
+    if best is None:
+        return None, None
+    name = best.dxf.name
+    match = DOOR_BLOCK_RE.match(name)
+    if not match:
+        return None, name
+    return int(match.group(1)) * 100, name
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="量测 DXF 图纸中门洞净宽与走道净宽（单位 mm）。"
+    )
+    parser.add_argument("dxf", help="DXF 图纸文件")
+    parser.add_argument(
+        "--min-width", type=float, default=900, help="最小净宽（mm），默认 900"
+    )
+    parser.add_argument(
+        "--wall-layer", default="WALL", help="墙线所在图层，默认 WALL"
+    )
+    parser.add_argument(
+        "--door-pattern",
+        default=r"^M\d{4}$",
+        help="门图块名正则（仅用于说明与后续扩展，名义宽解析固定用 ^M(\\d{2})(\\d{2})$）",
+    )
+    parser.add_argument(
+        "--gap-min", type=float, default=600, help="门洞缺口下限（mm），默认 600"
+    )
+    parser.add_argument(
+        "--gap-max", type=float, default=2000, help="门洞缺口上限（mm），默认 2000"
+    )
+    parser.add_argument(
+        "--angle-tol", type=float, default=1.0, help="共线/平行方向夹角容差（度），默认 1"
+    )
+    parser.add_argument(
+        "--offset-tol", type=float, default=50, help="共线垂向偏移容差（mm），默认 50"
+    )
+    parser.add_argument(
+        "--corridor-min", type=float, default=1000, help="走道净宽下限（mm），默认 1000"
+    )
+    parser.add_argument(
+        "--corridor-max", type=float, default=3000, help="走道净宽上限（mm），默认 3000"
+    )
+    parser.add_argument(
+        "--overlap-min",
+        type=float,
+        default=2000,
+        help="走道沿线重叠投影最小长度（mm），默认 2000",
+    )
+    parser.add_argument(
+        "--insert-radius",
+        type=float,
+        default=1500,
+        help="找名义宽图块的搜索半径（mm），默认 1500",
+    )
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(argv)
+
+    if args.min_width <= 0 or args.gap_min < 0 or args.gap_max <= args.gap_min:
+        print("错误：阈值参数非法（--min-width 须 > 0，须有 gap-min < gap-max）。",
+              file=sys.stderr)
+        return 2
+
+    doc = load_dxf(args.dxf)
+    wall_segments = [
+        _segment(line)
+        for line in iter_lines(doc)
+        if line.dxf.layer == args.wall_layer
+    ]
+    inserts = list(iter_inserts(doc))
+
+    issues = []
+    hints = []
+    door_results = []
+    for gap, mid in find_door_openings(
+        wall_segments, args.gap_min, args.gap_max, args.angle_tol, args.offset_tol
+    ):
+        nominal, block_name = nearest_nominal_width(
+            inserts, mid, args.insert_radius
+        )
+        below_min = gap < args.min_width
+        result = {
+            "type": "door",
+            "measured_mm": gap,
+            "nominal_mm": nominal,
+            "block": block_name,
+            "midpoint": list(mid),
+            "below_min_width": below_min,
+        }
+        door_results.append(result)
+        if below_min:
+            issues.append(
+                f"门洞净宽 {gap}mm 小于最小净宽 {args.min_width}mm"
+                f"（缺口中点 {mid}，图块 {block_name or '无'}）"
+            )
+        if nominal is not None and gap < nominal - 50:
+            hints.append(
+                f"门洞实测净宽 {gap}mm 比名义宽 {nominal}mm 小 50mm 以上"
+                f"（图块 {block_name}），可能为框料扣除，请人工确认。"
+            )
+
+    corridor_results = []
+    for width in find_corridors(
+        wall_segments,
+        args.corridor_min,
+        args.corridor_max,
+        args.overlap_min,
+        args.angle_tol,
+    ):
+        below_min = width < args.min_width
+        corridor_results.append(
+            {"type": "corridor", "measured_mm": width, "below_min_width": below_min}
+        )
+        if below_min:
+            issues.append(
+                f"走道净宽 {width}mm 小于最小净宽 {args.min_width}mm"
+            )
+
+    passed = not issues
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "passed": passed,
+                    "method": METHOD_TEXT,
+                    "min_width_mm": args.min_width,
+                    "doors": door_results,
+                    "corridors": corridor_results,
+                    "hints": hints,
+                    "issues": issues,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(f"图纸：{args.dxf}（墙图层：{args.wall_layer}，最小净宽：{args.min_width}mm）")
+        print(METHOD_TEXT)
+        print(f"门洞（共 {len(door_results)} 处）：")
+        for item in door_results:
+            nominal = (
+                f"{item['nominal_mm']}mm"
+                if item["nominal_mm"] is not None
+                else "未提供"
+            )
+            flag = "（小于最小净宽）" if item["below_min_width"] else ""
+            print(
+                f"  实测净宽 {item['measured_mm']}mm，名义宽 {nominal}，"
+                f"图块 {item['block'] or '无'}{flag}"
+            )
+        print(f"走道（共 {len(corridor_results)} 处）：")
+        for item in corridor_results:
+            flag = "（小于最小净宽）" if item["below_min_width"] else ""
+            print(f"  实测净宽 {item['measured_mm']}mm{flag}")
+        if hints:
+            print("提示：")
+            for hint in hints:
+                print(f"  - {hint}")
+        if issues:
+            print("问题：")
+            for issue in issues:
+                print(f"  - {issue}")
+        else:
+            print("结论：全部通过，门洞与走道净宽均不小于最小净宽。")
+
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,19 @@
+test_json_nominal_width (test_checks.TestClearWidth.test_json_nominal_width) ... ok
+test_ok_default_min_width (test_checks.TestClearWidth.test_ok_default_min_width) ... ok
+test_strict_min_width_fails (test_checks.TestClearWidth.test_strict_min_width_fails) ... ok
+test_bad_counts_mismatch (test_checks.TestDoorSchedule.test_bad_counts_mismatch) ... ok
+test_json_counts (test_checks.TestDoorSchedule.test_json_counts) ... ok
+test_ok_counts_match (test_checks.TestDoorSchedule.test_ok_counts_match) ... ok
+test_class_c_passes_class_a_fails (test_checks.TestEgressDistance.test_class_c_passes_class_a_fails) ... ok
+test_invalid_combination_exit_2 (test_checks.TestEgressDistance.test_invalid_combination_exit_2) ... ok
+test_worst_value_numeric (test_checks.TestEgressDistance.test_worst_value_numeric) ... ok
+test_layers_issues (test_checks.TestLayers.test_layers_issues) ... ok
+test_layers_json (test_checks.TestLayers.test_layers_json) ... ok
+test_missing_file_exit_2 (test_checks.TestTitleBlock.test_missing_file_exit_2) ... ok
+test_ok_all_fields_present (test_checks.TestTitleBlock.test_ok_all_fields_present) ... ok
+test_same_number_different_scale (test_checks.TestTitleBlock.test_same_number_different_scale) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 9.411s
+
+OK
