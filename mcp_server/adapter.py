@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from review_engine import screening_to_decision, summarize
+from design_relations import review_package
 
 MAX_DXF_BYTES = 50 * 1024 * 1024
 MAX_RESULT_BYTES = 1024 * 1024
@@ -140,3 +141,16 @@ def coverage(plan, screenings):
                                 for key, payload in screenings.items()})
     except (ValueError, TypeError):
         return {"status": "UNKNOWN", "reason": "invalid_plan"}
+
+
+def design_relations(package):
+    """Only review supplied normalized observations; no additional file reads."""
+    try:
+        if len(json.dumps(package, ensure_ascii=False, allow_nan=False).encode("utf-8")) > MAX_RESULT_BYTES:
+            return unknown("package_too_large")
+        result = review_package(package)
+        if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > MAX_RESULT_BYTES:
+            return unknown("result_too_large")
+        return result
+    except (ValueError, TypeError, RecursionError):
+        return unknown("invalid_design_package")

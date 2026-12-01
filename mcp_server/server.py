@@ -42,5 +42,11 @@ def summarize_screenings(plan: list[str],
     return adapter.coverage(plan, screenings)
 
 
+@mcp.tool(annotations=READ_ONLY)
+def screen_design_relations(package: dict[str, Any]) -> dict[str, Any]:
+    """Screen declared drawing inventory, references and same-basis observations; not compliance."""
+    return adapter.design_relations(package)
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

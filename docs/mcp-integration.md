@@ -59,3 +59,5 @@ python -m unittest discover -s tests -p test_mcp_adapter.py -v
 
 CI installs the optional SDK and tests a real MCP stdio handshake, tool listing
 and tool calls. No claim of compatibility with every specific AI host is made.
+
+Additional tool: screen_design_relations accepts a normalized drawing-package JSON to screen reference integrity and comparable property differences. It does not extract these facts from CAD or attest them.

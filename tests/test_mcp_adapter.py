@@ -125,7 +125,7 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     listed = await session.list_tools()
                     self.assertEqual({t.name for t in listed.tools},
                         {"inspect_dxf","screen_clear_width","screen_egress",
-                         "search_rules","summarize_screenings"})
+                         "search_rules","summarize_screenings","screen_design_relations"})
                     for tool in listed.tools:
                         self.assertIsNotNone(tool.annotations)
                         self.assertTrue(tool.annotations.readOnlyHint)

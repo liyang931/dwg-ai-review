@@ -26,3 +26,7 @@ manifest through the local CLI. Never generate or alter an approval manifest.
 Use the local checkout and optional MCP stdio configuration documented in
 docs/mcp-integration.md at repository root. Only configure authorized drawings.
 Tool annotations are advisory metadata, not OS isolation or authorization.
+
+## Design relationship screening
+
+screen_design_relations accepts a normalized package, not raw CAD. See design-grammar.md. Source locators and snapshot-scoped identities are required; no new file access or approval tool is exposed.
