@@ -14,6 +14,7 @@
     (b) 走道：取 WALL 图层上平行线段对，方向夹角 < 1°，垂向距离
         1000–3000mm，且沿线重叠投影长度 > 2000mm，垂向距离即走道净宽。
 
+    小于常规缺口下限但存在近距离匹配门图块时，也纳入候选筛查。
     名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，
     请改图块属性或 --door-pattern。
 
@@ -145,7 +146,7 @@ def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol):
                 continue
             mid_t = (gap_start + gap_end) / 2.0
             mid = (p1[0] + d1[0] * mid_t, p1[1] + d1[1] * mid_t)
-            openings.append((round(gap, 1), (round(mid[0], 1), round(mid[1], 1))))
+            openings.append((gap, mid))
     return openings
 
 
@@ -173,7 +174,7 @@ def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol):
             overlap = min(t1[1], t2[1]) - max(t1[0], t2[0])
             if overlap <= overlap_min:
                 continue
-            widths.append(round(dist, 1))
+            widths.append(dist)
     return widths
 
 
@@ -278,9 +279,22 @@ def main(argv=None):
     issues = []
     hints = []
     door_results = []
+    # Search below the ordinary gap window too, but require a nearby
+    # recognized door marker before treating a very small gap as a candidate.
+    # A marker is corroboration for screening, not proof of actual clear width.
     for gap, mid in find_door_openings(
-        wall_segments, args.gap_min, args.gap_max, args.angle_tol, args.offset_tol
+        wall_segments, 0, args.gap_max, args.angle_tol, args.offset_tol
     ):
+        if gap <= 0:
+            continue
+        small_gap = gap < args.gap_min
+        if small_gap:
+            marker = any(DOOR_BLOCK_RE.fullmatch(i.dxf.name)
+                         and math.hypot(i.dxf.insert.x - mid[0],
+                                        i.dxf.insert.y - mid[1]) <= min(150, gap / 2)
+                         for i in inserts)
+            if not marker:
+                continue
         nominal, block_name = nearest_nominal_width(
             inserts, mid, args.insert_radius
         )
@@ -288,6 +302,7 @@ def main(argv=None):
         result = {
             "type": "door",
             "measured_mm": gap,
+            "candidate_basis": "small_gap_with_door_marker" if small_gap else "wall_gap",
             "nominal_mm": nominal,
             "block": block_name,
             "midpoint": list(mid),

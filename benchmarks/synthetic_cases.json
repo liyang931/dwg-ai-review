@@ -1,0 +1,123 @@
+[
+  {
+    "id": "door_clean",
+    "kind": "door",
+    "width": 1000,
+    "expected": "NO_FLAG"
+  },
+  {
+    "id": "door_equal",
+    "kind": "door",
+    "width": 900,
+    "expected": "NO_FLAG"
+  },
+  {
+    "id": "door_under",
+    "kind": "door",
+    "width": 850,
+    "expected": "FLAG"
+  },
+  {
+    "id": "door_rounding",
+    "kind": "door",
+    "width": 899.96,
+    "expected": "FLAG"
+  },
+  {
+    "id": "door_small_marked",
+    "kind": "door",
+    "width": 500,
+    "marker": true,
+    "expected": "FLAG"
+  },
+  {
+    "id": "door_small_unmarked",
+    "kind": "door",
+    "width": 500,
+    "expected": "FLAG",
+    "known_gap": true
+  },
+  {
+    "id": "door_rotated",
+    "kind": "door",
+    "width": 850,
+    "rotation": 90,
+    "expected": "FLAG"
+  },
+  {
+    "id": "door_translated",
+    "kind": "door",
+    "width": 850,
+    "offset": [
+      100000,
+      200000
+    ],
+    "expected": "FLAG"
+  },
+  {
+    "id": "door_polyline",
+    "kind": "door",
+    "width": 850,
+    "polyline": true,
+    "expected": "FLAG",
+    "known_gap": true
+  },
+  {
+    "id": "corridor_clean",
+    "kind": "corridor",
+    "width": 1500,
+    "expected": "NO_FLAG"
+  },
+  {
+    "id": "corridor_narrow",
+    "kind": "corridor",
+    "width": 800,
+    "expected": "FLAG",
+    "known_gap": true
+  },
+  {
+    "id": "width_non_mm",
+    "kind": "door",
+    "width": 850,
+    "units": 6,
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "width_empty",
+    "kind": "empty",
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "egress_corner_large",
+    "kind": "egress",
+    "side": 40000,
+    "expected": "FLAG"
+  },
+  {
+    "id": "egress_corner_small",
+    "kind": "egress",
+    "side": 20000,
+    "expected": "NO_FLAG"
+  },
+  {
+    "id": "egress_open",
+    "kind": "egress",
+    "side": 40000,
+    "open": true,
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "egress_no_exit",
+    "kind": "egress",
+    "side": 40000,
+    "no_exit": true,
+    "expected": "UNKNOWN"
+  },
+  {
+    "id": "egress_wrong_units",
+    "kind": "egress",
+    "side": 40000,
+    "units": 1,
+    "expected": "UNKNOWN"
+  }
+]

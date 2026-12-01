@@ -115,3 +115,7 @@ python scripts/check_input_gates.py 图纸.dxf
 ## 许可
 
 MIT，见 LICENSE。
+
+## 合成缺陷基准（开发版）
+
+[benchmarks/](benchmarks/) 固定18个带标签合成场景，对比固定历史版本的候选检出、漏报、误报及未知输入处理。公开开发集不等于独立盲测；已知漏报保留在分母，不宣称真实工程召回率。

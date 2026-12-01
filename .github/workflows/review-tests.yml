@@ -20,6 +20,8 @@ jobs:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -32,3 +34,15 @@ jobs:
       - name: Historical calibration identity check
         if: always()
         run: python tests/evaluate_calibration.py
+      - name: Compare synthetic detection benchmark with pinned baseline
+        if: matrix.python-version == '3.11'
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/dwg-baseline" 2c2e9182ed7a27e9ac06970ed62fee59ed5b1502
+          python benchmarks/run_synthetic.py --baseline-root "$RUNNER_TEMP/dwg-baseline" --gate --output benchmark-report.json
+      - name: Upload benchmark report
+        if: always() && matrix.python-version == '3.11'
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-benchmark
+          path: benchmark-report.json
+          if-no-files-found: warn
