@@ -65,3 +65,5 @@ Additional tool: screen_design_relations accepts a normalized drawing-package JS
 Windows integration regression: all checker subprocesses receive stdin=DEVNULL, not the MCP transport pipe. CI includes Windows Python 3.12. Startup failure, timeout and malformed JSON have distinct diagnostics. Explicit missing GB identities return NO_EXACT_MATCH, never BM25 substitutes. No change to approval rules.
 
 Seventh read-only tool: inspect_title_blocks. Supported candidate groups include paper/model-space text and nested title-block attributes. Incomplete templates remain UNKNOWN; no authoritative sheet coverage or approval.
+
+inspect_title_blocks optionally accepts a relative calibration JSON path under the same permitted data root. No new network service, filesystem write or approval capability. See docs/title-cell-calibration.md.

@@ -27,19 +27,23 @@ def unknown(reason):
 
 
 def resolve_drawing(relative_path):
+    return resolve_project_file(relative_path, ".dxf", MAX_DXF_BYTES)
+
+
+def resolve_project_file(relative_path, suffix, max_bytes):
     configured = os.environ.get("DWG_REVIEW_ROOT")
     if not configured:
         raise ValueError("project root not configured")
     supplied = Path(relative_path)
-    if supplied.is_absolute() or ".." in supplied.parts or supplied.suffix.lower() != ".dxf":
-        raise ValueError("expected a relative DXF path")
+    if supplied.is_absolute() or ".." in supplied.parts or supplied.suffix.lower() != suffix:
+        raise ValueError("expected a relative permitted file path")
     root = Path(configured).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("invalid project root")
     path = (root / supplied).resolve(strict=True)
-    if not path.is_relative_to(root) or path.suffix.lower() != ".dxf" or not path.is_file():
-        raise ValueError("drawing outside permitted root or not a DXF file")
-    if path.stat().st_size > MAX_DXF_BYTES:
+    if not path.is_relative_to(root) or path.suffix.lower() != suffix or not path.is_file():
+        raise ValueError("file outside permitted root or wrong type")
+    if path.stat().st_size > max_bytes:
         raise ValueError("drawing too large for this adapter")
     return path
 
@@ -161,3 +165,19 @@ def design_relations(package):
         return result
     except (ValueError, TypeError, RecursionError):
         return unknown("invalid_design_package")
+
+
+def title_blocks(drawing, calibration=None):
+    if calibration is None:
+        return check("check_title_block.py", drawing)
+    try:
+        path=resolve_drawing(drawing)
+        template=resolve_project_file(calibration,".json",1024*1024)
+    except (ValueError,OSError,RuntimeError,TypeError):
+        return unknown("drawing_or_calibration_unavailable")
+    data,code,error=run_json(ROOT/"scripts"/"title_cells.py",
+                            [str(path),"--calibration",str(template),"--json"])
+    if error or not isinstance(data,dict) or code!=2:
+        return unknown(error or "invalid_calibrated_title_result")
+    return {"screening_status":"UNKNOWN","compliance_status":"UNKNOWN",
+            "checker_exit_code":code,"details":data}

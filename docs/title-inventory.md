@@ -29,3 +29,5 @@ functional coverage, cross-discipline dependencies, performance validation,
 and rule applicability. These are distinct check families; no private source
 annotations or project data are published. This iteration only implements the
 title inventory foundation, not all families.
+
+Second increment: optional calibrated spatial cells, with explicit frame declarations and label/value region pairs. See docs/title-cell-calibration.md. The original uncalibrated candidate extractor remains available.

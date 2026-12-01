@@ -49,9 +49,9 @@ def screen_design_relations(package: dict[str, Any]) -> dict[str, Any]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def inspect_title_blocks(drawing: str) -> dict[str, Any]:
-    """Extract candidate title fields and source locators; unknown templates are not defects."""
-    return adapter.check("check_title_block.py", drawing)
+def inspect_title_blocks(drawing: str, calibration: str | None = None) -> dict[str, Any]:
+    """Extract title candidates; optional relative JSON declares calibrated frame/cell bounds."""
+    return adapter.title_blocks(drawing, calibration)
 
 
 if __name__ == "__main__":

@@ -35,3 +35,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 若块存在 XCLIP 裁剪路径或阵列行列数不为1，当前净宽筛查必须待核实。墙段缺口应先检查间隔内是否被其他共线墙段占据；走道候选须满足双向纵向投影重叠要求，并采用两条有限线段的最短欧氏距离，仍不是实际通行净宽。
 
 图签索引优先调用 inspect_title_blocks 或 scripts/check_title_block.py。按 layout、insert_path 和原始字段 handle 区分候选实例。图签未识别不等于缺项；完整候选数量也不是实际图册总数。多图框、目录及设计发行快照仍需独立核实，未核实不得作为跨图唯一身份。
+
+分离标签与值的图签可用人工校准的图框/单元格模板：inspect_title_blocks(drawing, calibration) 或 scripts/title_cells.py。校准文件为授权本地目录内相对 JSON，绑定 DXF 哈希、布局、图框三角点及归一化标签和值区域；每个字段需唯一标签和值，多个候选不猜。所有输出仍为 UNKNOWN，已识别候选不等于图框总数。参见 docs/title-cell-calibration.md。

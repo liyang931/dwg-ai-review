@@ -36,3 +36,5 @@ Wall normalization now expands supported nested INSERT references using ezdxf.ma
 ## Title candidate inventory
 
 inspect_title_blocks returns candidate groups by layout and INSERT instance, explicit labeled text and known ATTRIB tags, source handles, recognized field slots and ambiguity. `inventory_complete` is always false until a separate actual-sheet inventory is established. No unrecognized template is reported as a drawing defect. Same-number differences require snapshot/discipline identity review.
+
+Optional inspect_title_blocks calibration: relative JSON inside authorized root, maximum 1 MiB. Explicit sheet frame geometry and label/value cells; source digest bound. Output is candidate evidence, never an approval or actual sheet inventory. See docs/title-cell-calibration.md.

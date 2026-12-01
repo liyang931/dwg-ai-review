@@ -189,6 +189,10 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(title["screening_status"],"UNKNOWN")
                     self.assertEqual(title["details"]["files"][0]["candidate_count"],0)
                     self.assertEqual(title["details"]["issues"],[])
+                    bad_calibration = await invoke("inspect_title_blocks", {
+                        "drawing":"width.dxf","calibration":"../private.json"})
+                    self.assertEqual(bad_calibration["screening_status"],"UNKNOWN")
+                    self.assertEqual(bad_calibration["reason"],"drawing_or_calibration_unavailable")
                     inspected = await invoke("inspect_dxf", {"drawing":"width.dxf"})
                     self.assertEqual(inspected["input_quality"]["details"]["insunits"],4)
                     self.assertIn("details",inspected["semantics"])
