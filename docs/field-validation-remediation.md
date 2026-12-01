@@ -23,3 +23,5 @@ without the external input-pipe workaround, explicit clause identity misses
 reported separately, and no generated changes to tracked fixture or label
 files. Symlink test may skip on Windows without symlink privilege; report
 this explicitly. Never publish the internal report or source project data.
+
+SW-09 first increment: title candidate extraction by layout and nested INSERT, explicit tags and labels, source evidence, independent UNKNOWN handling. Synthetic controls added. Actual field recognition still requires a local rerun and independently annotated frame inventory; no claim that real-world 0/27 is resolved.

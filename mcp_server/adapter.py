@@ -18,7 +18,7 @@ from design_relations import review_package
 MAX_DXF_BYTES = 50 * 1024 * 1024
 MAX_RESULT_BYTES = 1024 * 1024
 CHECKERS = {"check_input_gates.py", "check_semantics.py",
-            "check_clear_width.py", "check_egress_distance.py"}
+            "check_clear_width.py", "check_egress_distance.py", "check_title_block.py"}
 
 
 def unknown(reason):

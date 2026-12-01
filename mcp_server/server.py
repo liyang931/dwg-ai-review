@@ -48,5 +48,11 @@ def screen_design_relations(package: dict[str, Any]) -> dict[str, Any]:
     return adapter.design_relations(package)
 
 
+@mcp.tool(annotations=READ_ONLY)
+def inspect_title_blocks(drawing: str) -> dict[str, Any]:
+    """Extract candidate title fields and source locators; unknown templates are not defects."""
+    return adapter.check("check_title_block.py", drawing)
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

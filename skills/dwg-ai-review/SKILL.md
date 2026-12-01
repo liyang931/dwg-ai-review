@@ -33,3 +33,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 嵌套墙线源定位使用 insert_path＋handle＋segment_index（限同一图纸版本），不能仅用块定义句柄当作构件实例。先核对图层0继承和坐标变换；遇阵列、循环、倾斜、非等比缩放或超预算返回 UNKNOWN。
 
 若块存在 XCLIP 裁剪路径或阵列行列数不为1，当前净宽筛查必须待核实。墙段缺口应先检查间隔内是否被其他共线墙段占据；走道候选须满足双向纵向投影重叠要求，并采用两条有限线段的最短欧氏距离，仍不是实际通行净宽。
+
+图签索引优先调用 inspect_title_blocks 或 scripts/check_title_block.py。按 layout、insert_path 和原始字段 handle 区分候选实例。图签未识别不等于缺项；完整候选数量也不是实际图册总数。多图框、目录及设计发行快照仍需独立核实，未核实不得作为跨图唯一身份。

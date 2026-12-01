@@ -32,3 +32,7 @@ Tool annotations are advisory metadata, not OS isolation or authorization.
 screen_design_relations accepts a normalized package, not raw CAD. See design-grammar.md. Source locators and snapshot-scoped identities are required; no new file access or approval tool is exposed.
 
 Wall normalization now expands supported nested INSERT references using ezdxf.matrix44(). `insert_path` is the ordered parent-to-child INSERT handle/name chain; combine it with leaf handle and segment_index to locate an instance within the same source DXF version. Layer 0 inherits insertion layer. Unsupported transforms or expansion budgets produce UNKNOWN. Door marker matching remains top-level only.
+
+## Title candidate inventory
+
+inspect_title_blocks returns candidate groups by layout and INSERT instance, explicit labeled text and known ATTRIB tags, source handles, recognized field slots and ambiguity. `inventory_complete` is always false until a separate actual-sheet inventory is established. No unrecognized template is reported as a drawing defect. Same-number differences require snapshot/discipline identity review.

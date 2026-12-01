@@ -158,7 +158,7 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     listed = await session.list_tools()
                     self.assertEqual({t.name for t in listed.tools},
                         {"inspect_dxf","screen_clear_width","screen_egress",
-                         "search_rules","summarize_screenings","screen_design_relations"})
+                         "search_rules","summarize_screenings","screen_design_relations","inspect_title_blocks"})
                     for tool in listed.tools:
                         self.assertIsNotNone(tool.annotations)
                         self.assertTrue(tool.annotations.readOnlyHint)
@@ -185,6 +185,10 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(result.isError)
                         return result.structuredContent if result.structuredContent is not None else json.loads(result.content[0].text)
 
+                    title = await invoke("inspect_title_blocks", {"drawing":"width.dxf"})
+                    self.assertEqual(title["screening_status"],"UNKNOWN")
+                    self.assertEqual(title["details"]["files"][0]["candidate_count"],0)
+                    self.assertEqual(title["details"]["issues"],[])
                     inspected = await invoke("inspect_dxf", {"drawing":"width.dxf"})
                     self.assertEqual(inspected["input_quality"]["details"]["insunits"],4)
                     self.assertIn("details",inspected["semantics"])
