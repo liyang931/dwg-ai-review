@@ -12,19 +12,10 @@ rules.jsonl 中必须为 verified，否则非零退出。
 
 退出码：0 回归检查通过；1 回归检查失败；2 输入文件缺失或格式错误。
 
-对 rules.jsonl 的约定（由 rules/ 任务按此约定建库）：
-  每行一个 JSON，至少含标准、条文号与核实状态，字段名兼容以下别名：
-    标准：standard / std / 标准号
-    条文号：clause / clause_no / clause_number / 条文号
-    状态：status / verification / verified / state
-  状态判定为 verified：布尔 true，或字符串含 "verif"（不区分大小写），
-  或为 "verified" / "已核实" / "已验证" / "通过"。
-  未按约定建库时，本脚本只报告未命中，不编造规则数据。
-
-条文号比对：standard＋clause 归一化比对，忽略空格与全半角差异
-（NFKC 归一化并去空白）；另设回退比对：去掉标准号后的（2018年版）
-等版本括号后缀、条文号只比数字部分（如 3.7.4），以兼容
-rules.jsonl 中“表 3.7.4”与“§3.7.4”等写法差异。
+仅允许完整版本标识与条文标识精确匹配（NFKC、去空白）；不允许
+去掉修订版、截断条文号或将表号与正文条号混同。verified 必须为
+明确的规范库状态，且版本字段一致。重复记录按歧义处理。
+条文库命中率仅表示索引一致性，不代表条文正确率或审图准确率。
 """
 
 import argparse
@@ -45,7 +36,7 @@ STANDARD_KEYS = ("standard", "std", "标准号", "标准")
 CLAUSE_KEYS = ("clause", "clause_no", "clause_number", "条文号", "条文")
 STATUS_KEYS = ("status", "verification", "verified", "state", "结论")
 
-VERIFIED_STRINGS = {"verified", "已核实", "已验证", "通过", "true", "yes"}
+VERIFIED_STRINGS = {"verified"}
 
 
 def norm(text):
@@ -53,23 +44,6 @@ def norm(text):
     if text is None:
         return ""
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
-
-
-def standard_base(text):
-    """去掉标准号后的版本括号后缀，如（2018年版），再归一化。"""
-    if text is None:
-        return ""
-    s = unicodedata.normalize("NFKC", str(text))
-    s = re.sub(r"[（(][^）)]*[）)]", "", s)
-    return re.sub(r"\s+", "", s)
-
-
-def clause_digits(text):
-    """条文号的数字部分，如 '§3.7.4' -> '3.7.4'，无数字则返回 ''。"""
-    if text is None:
-        return ""
-    m = re.search(r"\d+(?:\.\d+)*", unicodedata.normalize("NFKC", str(text)))
-    return m.group(0) if m else ""
 
 
 def pick(obj, keys):
@@ -81,13 +55,13 @@ def pick(obj, keys):
 
 
 def is_verified(status):
-    """判定一条规则记录是否为 verified。"""
-    if status is True:
-        return True
-    if isinstance(status, str):
-        s = status.strip().lower()
-        return s in VERIFIED_STRINGS or "verif" in s
-    return False
+    """只接受明确的 verified 状态；禁止子串和布尔值隐式升级。"""
+    return isinstance(status, str) and status.strip().lower() in VERIFIED_STRINGS
+
+
+def has_explicit_version(standard):
+    """最低限度版本标识检查；不代表现行有效性已经独立核实。"""
+    return bool(re.fullmatch(r"(?:GB(?:/T)?|JGJ(?:/T)?)[0-9]+-[0-9]{4}(?:\([0-9]{4}年版\))?", norm(standard)))
 
 
 def load_jsonl(path, what):
@@ -116,32 +90,27 @@ def load_jsonl(path, what):
 
 
 def build_rule_index(rules):
-    """建两级索引：精确（标准＋条文号）与回退（标准基号＋条文数字）。"""
+    """完整标识索引。重复键保留为歧义，不能给出已验证结论。"""
     exact = {}
-    fallback = {}
     for rule in rules:
         std = pick(rule, STANDARD_KEYS)
         clause = pick(rule, CLAUSE_KEYS)
-        verified = is_verified(pick(rule, STATUS_KEYS))
-        if std is None or clause is None:
+        key = (norm(std), norm(clause))
+        if not all(key):
             continue
-        exact.setdefault((norm(std), norm(clause)), verified)
-        key = (standard_base(std), clause_digits(clause))
-        if key[0] and key[1]:
-            # 同一条文出现多条记录时，任一 verified 即视为 verified。
-            fallback[key] = fallback.get(key, False) or verified
-    return exact, fallback
+        eligible = (
+            is_verified(pick(rule, STATUS_KEYS))
+            and has_explicit_version(std)
+            and norm(rule.get("version")) == key[0]
+        )
+        exact.setdefault(key, []).append(eligible)
+    return exact
 
 
-def lookup(exact, fallback, standard, clause):
-    """查一条主张的条文是否在规则库中，返回 (命中, 是否 verified)。"""
-    key = (norm(standard), norm(clause))
-    if key in exact:
-        return True, exact[key]
-    key2 = (standard_base(standard), clause_digits(clause))
-    if key2[0] and key2[1] and key2 in fallback:
-        return True, fallback[key2]
-    return False, False
+def lookup(exact, standard, clause):
+    """返回 (精确命中, 唯一且具备核实标记)；不回退至模糊匹配。"""
+    entries = exact.get((norm(standard), norm(clause)), [])
+    return bool(entries), len(entries) == 1 and entries[0] is True
 
 
 def main(argv=None):
@@ -164,7 +133,7 @@ def main(argv=None):
 
     claims = load_jsonl(Path(args.claims), "回归集 claims.jsonl")
     rules = load_jsonl(Path(args.rules), "条文库 rules.jsonl")
-    exact, fallback = build_rule_index(rules)
+    exact = build_rule_index(rules)
 
     lines = []
     lines.append("3#厂房审图校准回归评估")
@@ -185,19 +154,19 @@ def main(argv=None):
         lines.append(f"  警告：回归集共 {len(claims)} 条，预期 22 条")
     lines.append("")
 
-    # 2. 条文号准确率（仅统计 clause 非空的主张）
+    # 2. 完整标识命中率（仅统计 clause 非空的主张；不是准确率）
     with_clause = [c for c in claims if c.get("clause")]
     unmatched = []
     for claim in with_clause:
-        hit, _ = lookup(exact, fallback,
+        hit, _ = lookup(exact,
                         claim.get("standard"), claim.get("clause"))
         if not hit:
             unmatched.append(claim)
     hit_count = len(with_clause) - len(unmatched)
-    accuracy = (hit_count / len(with_clause) * 100) if with_clause else 0.0
-    lines.append("二、条文号准确率（standard＋clause 归一化比对，忽略空格与全半角差异）")
+    hit_rate = (hit_count / len(with_clause) * 100) if with_clause else 0.0
+    lines.append("二、条文库精确命中率（不等于条文正确率）")
     lines.append(f"  待查条文：{len(with_clause)} 条，命中：{hit_count} 条，"
-                 f"准确率：{accuracy:.1f}%")
+                 f"命中率：{hit_rate:.1f}%")
     if unmatched:
         lines.append("  未命中清单：")
         for claim in unmatched:
@@ -238,7 +207,7 @@ def main(argv=None):
         if not claim.get("clause"):
             failures.append(f"{claim.get('id')}：成立但无条文号，无法核验")
             continue
-        hit, verified = lookup(exact, fallback,
+        hit, verified = lookup(exact,
                                claim.get("standard"), claim.get("clause"))
         if not hit:
             failures.append(f"{claim.get('id')}：条文 "
@@ -247,14 +216,14 @@ def main(argv=None):
         elif not verified:
             failures.append(f"{claim.get('id')}：条文 "
                             f"{claim.get('standard')} {claim.get('clause')} "
-                            f"在 rules.jsonl 中未标记为 verified")
+                            f"未通过核实状态、明确版本及唯一性门禁")
     lines.append("五、回归检查（result 为“成立”的条目，其条文必须为 verified）")
     if failures:
         lines.append(f"  失败：{len(failures)} 项")
         for failure in failures:
             lines.append(f"    - {failure}")
     else:
-        lines.append("  通过：全部“成立”条目的条文均已 verified")
+        lines.append("  通过：全部“成立”条目的引用通过库内身份门禁（不代表独立工程验证）")
     lines.append("")
 
     report = "\n".join(lines)

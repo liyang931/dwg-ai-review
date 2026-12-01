@@ -1,0 +1,17 @@
+---
+name: dwg-ai-review
+description: Assist with evidence-based review of DXF construction drawings and GB engineering rules. Use for drawing quality, deterministic geometry, cross-discipline findings, and owner-side review. Never certify compliance.
+---
+
+# DWG/DXF 施工图辅助审查
+
+从仓库根目录运行。先读取 README.md、docs/method.md、docs/calibration.md 与相关专业 checklist。DWG 需要在本地授权 CAD 环境转换成 DXF，保留转换记录和原文件版本；不把转换成功等同于信息完整。
+
+1. 建立审查范围（图纸版本、楼层、专业、适用规则、未提供资料）。先执行 scripts/check_input_gates.py <file.dxf> --json 和 scripts/check_semantics.py <file.dxf> --json；退出码 0 只表示执行完成。非毫米单位、外参、代理实体、循环块、未知语义若影响检查对象，相关结论为 UNKNOWN。
+2. 根据实际图纸调用已有 scripts/check_title_block.py、check_door_schedule.py、check_clear_width.py、check_egress_distance.py 等；先读 --help 和脚本局限。不把标注值当量测值，不把未识别对象当不存在。
+3. 用 rules/retrieve.py 查候选规则，人工核对完整版本、原文、适用条件及例外。模糊命中、pending、版本未核、表号歧义都不是可执行合规依据。
+4. 按类型记录证据：几何（图号、对象定位、测量方法及单位）；矛盾（双方图号与原文）；缺失（已覆盖范围及搜索方法）；规则（版本、条款、来源及适用性）。按 COMPLIANT / NONCOMPLIANT / UNKNOWN / NOT_APPLICABLE 输出，严重程度独立。缺资料不得判合规，二审仅在新增可验证证据支持下改变结论。
+5. 列明已执行、未执行、未知、适用性未定的检查范围。不得把已发现意见数当召回率。执行 python tests/evaluate_calibration.py 和 python -m unittest discover -s tests -p test_calibration_guard.py 进行库内回归。人工复核后形成整改意见，不替代法定审查。
+6. 不提交企业图纸、设备参数、授权标准全文或敏感项目资料；公开测试仅使用合成或明确许可数据。
+
+当前仅是现有脚本的工作流入口；四态裁决及覆盖率尚未全部由统一引擎强制执行。
