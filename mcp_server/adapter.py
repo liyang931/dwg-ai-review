@@ -49,7 +49,7 @@ def run_json(script, args):
     try:
         proc = subprocess.run(
             [sys.executable, str(script), *args], cwd=ROOT,
-            capture_output=True, timeout=45, check=False,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False,
             env={**os.environ, "PYTHONUTF8": "1"})
         if len(proc.stdout) > MAX_RESULT_BYTES:
             return None, proc.returncode, "output_limit"
@@ -60,8 +60,10 @@ def run_json(script, args):
         except (UnicodeError, ValueError):
             return None, proc.returncode, "no_structured_result"
         return data, proc.returncode, None
-    except (OSError, subprocess.TimeoutExpired):
-        return None, None, "checker_failed_or_timed_out"
+    except subprocess.TimeoutExpired:
+        return None, None, "checker_timeout"
+    except OSError:
+        return None, None, "checker_start_failed"
 
 
 def check(name, drawing, options=()):
@@ -126,7 +128,12 @@ def search(query, limit):
         return {"status": "UNKNOWN", "reason": "invalid_query", "candidates": []}
     data, code, error = run_json(ROOT / "rules" / "retrieve.py",
                                  ["--json", "--limit", str(limit), "--", query])
-    if error or code != 0 or not isinstance(data, list):
+    if error:
+        return {"status": "UNKNOWN", "reason": error, "candidates": []}
+    if code == 1 and isinstance(data, dict) and data.get("status") == "NO_EXACT_MATCH":
+        return {"status": "NO_EXACT_MATCH", "requires_original_source_review": True,
+                "candidates": []}
+    if code != 0 or not isinstance(data, list) or not data:
         return {"status": "UNKNOWN", "reason": "no_structured_candidates",
                 "candidates": []}
     return {"status": "CANDIDATES_ONLY", "requires_original_source_review": True,

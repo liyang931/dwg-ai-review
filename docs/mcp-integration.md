@@ -61,3 +61,5 @@ CI installs the optional SDK and tests a real MCP stdio handshake, tool listing
 and tool calls. No claim of compatibility with every specific AI host is made.
 
 Additional tool: screen_design_relations accepts a normalized drawing-package JSON to screen reference integrity and comparable property differences. It does not extract these facts from CAD or attest them.
+
+Windows integration regression: all checker subprocesses receive stdin=DEVNULL, not the MCP transport pipe. CI includes Windows Python 3.12. Startup failure, timeout and malformed JSON have distinct diagnostics. Explicit missing GB identities return NO_EXACT_MATCH, never BM25 substitutes. No change to approval rules.

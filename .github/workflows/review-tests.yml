@@ -10,12 +10,18 @@ permissions:
   contents: read
 jobs:
   tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
     env:
       PYTHONUTF8: "1"
     steps:
@@ -31,16 +37,19 @@ jobs:
         run: python -c "from mcp.server.fastmcp import FastMCP; from mcp.client.stdio import stdio_client"
       - name: Full unit and synthetic DXF tests
         run: python -m unittest discover -s tests -v
+      - name: Ensure test fixtures and labels are unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- tests/fixtures benchmarks/synthetic_cases.json
       - name: Historical calibration identity check
         if: always()
         run: python tests/evaluate_calibration.py
       - name: Compare synthetic detection benchmark with pinned baseline
-        if: matrix.python-version == '3.11'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
         run: |
           git worktree add --detach "$RUNNER_TEMP/dwg-baseline" 2c2e9182ed7a27e9ac06970ed62fee59ed5b1502
           python benchmarks/run_synthetic.py --baseline-root "$RUNNER_TEMP/dwg-baseline" --gate --output benchmark-report.json
       - name: Upload benchmark report
-        if: always() && matrix.python-version == '3.11'
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
         uses: actions/upload-artifact@v4
         with:
           name: synthetic-benchmark

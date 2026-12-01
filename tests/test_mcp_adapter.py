@@ -1,6 +1,7 @@
 """Synthetic DXF and real stdio protocol tests, no project data."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,6 +30,14 @@ def fixture(root):
     m.add_line((0,0), (1000,0), dxfattribs={"layer":"WALL"})
     m.add_line((1900,0), (3000,0), dxfattribs={"layer":"WALL"})
     doc.saveas(root / "width.dxf")
+    e = ezdxf.new("R2010")
+    e.header["$INSUNITS"] = 4
+    e.layers.new("ROOM")
+    e.layers.new("EXIT")
+    e.modelspace().add_lwpolyline([(0,0),(10000,0),(10000,10000),(0,10000)],
+                                  close=True,dxfattribs={"layer":"ROOM"})
+    e.modelspace().add_point((0,0),dxfattribs={"layer":"EXIT"})
+    e.saveas(root / "egress.dxf")
 
 
 class TestAdapter(unittest.TestCase):
@@ -40,6 +49,30 @@ class TestAdapter(unittest.TestCase):
         self.env = patch.dict(os.environ, {"DWG_REVIEW_ROOT":str(self.root)})
         self.env.start()
         self.addCleanup(self.env.stop)
+
+    def test_checker_child_gets_eof(self):
+        script = self.root / "eof.py"
+        script.write_text("import sys, json\nprint(json.dumps({'eof': sys.stdin.read() == ''}))\n",
+                          encoding="utf-8")
+        result, code, error = adapter.run_json(script, [])
+        self.assertEqual((result, code, error), ({"eof":True},0,None))
+
+    def test_checker_timeout_diagnostic(self):
+        with patch("adapter.subprocess.run",side_effect=subprocess.TimeoutExpired("checker",45)):
+            self.assertEqual(adapter.run_json("checker",[]),(None,None,"checker_timeout"))
+
+    def test_checker_launch_diagnostic(self):
+        with patch("adapter.subprocess.run",side_effect=OSError("launch")):
+            self.assertEqual(adapter.run_json("checker",[]),(None,None,"checker_start_failed"))
+
+    def test_checker_parse_diagnostic(self):
+        with patch("adapter.subprocess.run",return_value=subprocess.CompletedProcess([],0,b"not json",b"")):
+            self.assertEqual(adapter.run_json("checker",[]),(None,0,"no_structured_result"))
+
+    def test_explicit_missing_identity(self):
+        result=adapter.search("GB 55037-2022 第2.2.5条",5)
+        self.assertEqual(result["status"],"NO_EXACT_MATCH")
+        self.assertEqual(result["candidates"],[])
 
     def test_allowed_drawing(self):
         self.assertEqual(adapter.resolve_drawing("width.dxf"),
@@ -146,3 +179,31 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     if value is None:
                         value = json.loads(denied.content[0].text)
                     self.assertEqual(value["screening_status"],"UNKNOWN")
+
+                    async def invoke(name, arguments):
+                        result = await session.call_tool(name, arguments=arguments)
+                        self.assertFalse(result.isError)
+                        return result.structuredContent if result.structuredContent is not None else json.loads(result.content[0].text)
+
+                    inspected = await invoke("inspect_dxf", {"drawing":"width.dxf"})
+                    self.assertEqual(inspected["input_quality"]["details"]["insunits"],4)
+                    self.assertIn("details",inspected["semantics"])
+                    egress = await invoke("screen_egress", {"drawing":"egress.dxf",
+                        "category":"甲类","fire_rating":"一级","floors":"多层"})
+                    self.assertEqual(egress["screening_status"],"NO_FLAG")
+                    self.assertEqual(egress["compliance_status"],"UNKNOWN")
+                    rules = await invoke("search_rules", {"query":"FIRE-014"})
+                    self.assertEqual(rules["candidates"][0]["rule_id"],"FIRE-014")
+                    missing = await invoke("search_rules", {"query":"GB 55037-2022 第2.2.5条"})
+                    self.assertEqual(missing["status"],"NO_EXACT_MATCH")
+                    coverage = await invoke("summarize_screenings", {"plan":["a","b"],
+                        "screenings":{"a":{"screening_status":"NO_FLAG"}}})
+                    self.assertEqual(coverage["counts"]["UNKNOWN"],1)
+                    self.assertEqual(coverage["not_executed"],1)
+                    relation = await invoke("screen_design_relations", {"package":{
+                        "snapshot_id":"SYNTHETIC", "inventory_complete":True,
+                        "drawings":[], "required_drawings":[{"drawing_id":"A1",
+                        "requirement_locator":"synthetic brief"}], "references":[],
+                        "observations":[]}})
+                    self.assertEqual(relation["screening_status"],"FLAG")
+                    self.assertEqual(relation["compliance_status"],"UNKNOWN")
