@@ -59,8 +59,7 @@
     "kind": "door",
     "width": 850,
     "polyline": true,
-    "expected": "FLAG",
-    "known_gap": true
+    "expected": "FLAG"
   },
   {
     "id": "corridor_clean",

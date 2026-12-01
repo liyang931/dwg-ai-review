@@ -126,6 +126,11 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({t.name for t in listed.tools},
                         {"inspect_dxf","screen_clear_width","screen_egress",
                          "search_rules","summarize_screenings"})
+                    for tool in listed.tools:
+                        self.assertIsNotNone(tool.annotations)
+                        self.assertTrue(tool.annotations.readOnlyHint)
+                        self.assertFalse(tool.annotations.destructiveHint)
+                        self.assertFalse(tool.annotations.openWorldHint)
                     result = await session.call_tool("screen_clear_width",
                         arguments={"drawing":"width.dxf","min_width_mm":900})
                     self.assertFalse(result.isError)

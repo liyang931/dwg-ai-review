@@ -15,7 +15,7 @@ Metrics are scenario-level candidate detection, NOT object-level recall or
 engineering compliance accuracy. FLAG positives count as detected, UNKNOWN on
 positives is a miss, and UNKNOWN on negatives is not a true negative.
 Invalid-input cases are evaluated separately. Known gaps (unmarked small opening,
-polyline walls, narrow parallel-wall corridor) remain in the denominator.
+narrow parallel-wall corridor) remain in the denominator.
 They are explicitly allowed as development limitations only, not waived for a
 future release. Crashes, unsafe certification, supported-case regressions
 and new baseline regressions fail the gate. All width and egress test limits

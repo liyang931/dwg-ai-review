@@ -23,3 +23,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 正式数值裁决 CLI 必须由独立人工控制的 --trusted-manifest 提供计划和项目哈希及证据文件映射，默认没有 manifest 时为 UNKNOWN。不得由模型生成、改写或自行批准 manifest。详见 docs/v03-trust-and-sampling.md。疏散模块的 worst_mm 是采样下界，不是实际疏散路径长度。
 
 如果客户端已配置本项目 MCP，优先通过 inspect_dxf、screen_clear_width、screen_egress、search_rules、summarize_screenings 调用既有能力；没有 MCP 则走原 CLI。MCP 仅支持指定本地根目录下的相对 DXF 路径，所有结果均为候选或 UNKNOWN；正式裁决仍由人工控制的本地可信 manifest 流程完成。具体安装见 docs/mcp-integration.md。
+
+工具调用契约按需读取 [references/tool-contracts.md](references/tool-contracts.md)。门洞/走道候选现可携带原始图元 handle、子线段序号和坐标；这些只证明候选几何来源，不证明构件身份或工程合规。

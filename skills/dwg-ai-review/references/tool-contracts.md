@@ -1,0 +1,28 @@
+# Tool contracts
+
+Read only the subsection needed for the current check. Repository scripts
+require a checkout; a standalone copy of SKILL.md is not an engine installation.
+
+## Geometry screening
+
+- inspect_dxf: input inventory, not completeness certification.
+- screen_clear_width: requires explicit mm screening threshold. Supports
+  top-level LINE and straight zero-width LWPOLYLINE on the selected layer.
+  source_segments identifies original handle, layer, segment index and WCS
+  endpoints; no implied door identity or true clear opening.
+- screen_egress: provisional candidate Euclidean lower bound, not path length.
+- FLAG = candidate to review; NO_FLAG = no candidate flag in supported scope;
+  UNKNOWN = unable to screen. All three have compliance_status UNKNOWN.
+
+## Rule retrieval and final decisions
+
+search_rules returns candidates; verify version, original source and applicability.
+summarize_screenings measures execution relative to a declared plan, not full
+drawing coverage. Reviewed numeric decisions require independent trusted
+manifest through the local CLI. Never generate or alter an approval manifest.
+
+## Installation and privacy
+
+Use the local checkout and optional MCP stdio configuration documented in
+docs/mcp-integration.md at repository root. Only configure authorized drawings.
+Tool annotations are advisory metadata, not OS isolation or authorization.

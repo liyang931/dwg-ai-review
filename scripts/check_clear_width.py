@@ -20,13 +20,13 @@
 
 输入约定：
     - 图纸为 DXF 文件；墙线须为 WALL 图层（可用 --wall-layer 改名）
-      上的 LINE 实体；门图块须为 INSERT 实体。
+      上的 LINE 或零宽直线型 LWPOLYLINE 实体；门图块须为 INSERT 实体。
     - 全部阈值（最小净宽、缺口范围、共线容差等）均可由命令行参数配置，
       见 --help。
 
 局限：
-    - 只认 LINE 实体；墙若画成 LWPOLYLINE、多段线或填充，本脚本
-      读不到，会漏测（TODO：把 LWPOLYLINE 拆段后纳入量测）。
+    - 支持模型空间平面 LINE 与零宽直线型 LWPOLYLINE；墙图层上的曲线、
+      填充、图块及非平面图元返回 UNKNOWN。嵌套块及其他图层仍需独立复核。
     - 门洞只认“共线墙段留缺口”的画法；墙段画成单线加门图块、
       或缺口两侧墙段不共线时，会漏测或误判，需人工复核。
     - 走道只认“两条平行长墙线”的画法；走道两侧墙线分段、
@@ -55,7 +55,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dwg_common import (iter_inserts, iter_lines, load_dxf,
+from wall_geometry import extract_wall_segments
+from dwg_common import (iter_inserts, load_dxf,
                         geometry_input_reasons, unknown_geometry)
 
 # 门图块命名正则：M + 两位宽（×100mm）+ 两位高，如 M1021 -> 名义宽 1000mm
@@ -113,7 +114,7 @@ def _perp_distance(point, origin, direction):
     )
 
 
-def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol):
+def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol, with_indices=False):
     """找共线墙段之间的缺口，返回 [(缺口长度, 缺口中点 (x, y)), ...]。"""
     openings = []
     for i in range(len(segments)):
@@ -146,11 +147,11 @@ def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol):
                 continue
             mid_t = (gap_start + gap_end) / 2.0
             mid = (p1[0] + d1[0] * mid_t, p1[1] + d1[1] * mid_t)
-            openings.append((gap, mid))
+            openings.append((gap, mid, i, j) if with_indices else (gap, mid))
     return openings
 
 
-def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol):
+def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol, with_indices=False):
     """找平行墙线对，返回 [垂向距离, ...]（去重：同一对线段只计一次）。"""
     widths = []
     for i in range(len(segments)):
@@ -174,7 +175,7 @@ def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol):
             overlap = min(t1[1], t2[1]) - max(t1[0], t2[0])
             if overlap <= overlap_min:
                 continue
-            widths.append(dist)
+            widths.append((dist, i, j) if with_indices else dist)
     return widths
 
 
@@ -265,15 +266,11 @@ def main(argv=None):
     reasons = geometry_input_reasons(doc)
     if reasons:
         return unknown_geometry(reasons, args.json)
-    wall_segments = [
-        _segment(line)
-        for line in iter_lines(doc)
-        if line.dxf.layer == args.wall_layer
-    ]
-    if not wall_segments or not all(math.isfinite(v)
-                                    for segment in wall_segments
-                                    for point in segment for v in point):
-        return unknown_geometry(["墙线缺失或坐标非有限数"], args.json)
+    wall_segments, wall_sources, wall_reasons = extract_wall_segments(doc, args.wall_layer)
+    if wall_reasons:
+        return unknown_geometry(wall_reasons, args.json)
+    if not wall_segments:
+        return unknown_geometry(["墙线缺失"], args.json)
     inserts = list(iter_inserts(doc))
 
     issues = []
@@ -282,8 +279,9 @@ def main(argv=None):
     # Search below the ordinary gap window too, but require a nearby
     # recognized door marker before treating a very small gap as a candidate.
     # A marker is corroboration for screening, not proof of actual clear width.
-    for gap, mid in find_door_openings(
-        wall_segments, 0, args.gap_max, args.angle_tol, args.offset_tol
+    for gap, mid, i, j in find_door_openings(
+        wall_segments, 0, args.gap_max, args.angle_tol, args.offset_tol,
+        with_indices=True
     ):
         if gap <= 0:
             continue
@@ -301,6 +299,7 @@ def main(argv=None):
         below_min = gap < args.min_width
         result = {
             "type": "door",
+            "source_segments": [wall_sources[i], wall_sources[j]],
             "measured_mm": gap,
             "candidate_basis": "small_gap_with_door_marker" if small_gap else "wall_gap",
             "nominal_mm": nominal,
@@ -321,16 +320,18 @@ def main(argv=None):
             )
 
     corridor_results = []
-    for width in find_corridors(
+    for width, i, j in find_corridors(
         wall_segments,
         args.corridor_min,
         args.corridor_max,
         args.overlap_min,
         args.angle_tol,
+        with_indices=True,
     ):
         below_min = width < args.min_width
         corridor_results.append(
-            {"type": "corridor", "measured_mm": width, "below_min_width": below_min}
+            {"type": "corridor", "measured_mm": width, "below_min_width": below_min,
+             "source_segments": [wall_sources[i], wall_sources[j]]}
         )
         if below_min:
             issues.append(
@@ -349,7 +350,8 @@ def main(argv=None):
                     "passed": passed,
                     "screening_status": "NO_FLAG" if passed else "FLAG",
                     "compliance_status": "UNKNOWN",
-                    "scope": "仅墙线候选；不是有效通行净宽；候选范围外未检查",
+                    "scope": "模型空间指定图层的直线墙线候选；不是有效通行净宽；候选范围外未检查",
+                    "wall_segment_count": len(wall_segments),
                     "candidate_counts": {"doors": len(door_results),
                                          "corridors": len(corridor_results)},
                     "method": METHOD_TEXT,
