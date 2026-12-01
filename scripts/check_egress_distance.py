@@ -24,7 +24,7 @@
 局限：
     目前只算房间顶点，真实最不利点可能落在边上（TODO：边采样）。
     直线距离不等于实际疏散路径长度（未绕墙、未走楼梯），本检查只是
-    快速筛查：直线距离已超限则一定超限，直线距离未超限仍需按规范
+    快速筛查：直线距离超限是待核实线索，须先核对出口有效性、适用阈值与量测口径；未超限仍需按规范
     核对实际疏散路径；地下、高层等情形的楼梯间距离另按规范核查。
 
 用法：
@@ -32,8 +32,8 @@
         --floors 多层 [--room-layer ROOM] [--exit-layer EXIT] [--json]
 
 退出码：
-    0 = 全部通过；1 = 发现问题（疏散距离超限）；
-    2 = 文件/参数错误（组合不在内置表中、未找到房间或出口等）。
+    0 = 候选未触发阈值；1 = 候选触发阈值；
+    2 = 文件/参数错误或输入不足（组合不支持、未找到房间或出口等）。
 """
 
 import argparse
@@ -44,7 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dwg_common import load_dxf
+from dwg_common import load_dxf, geometry_input_reasons, unknown_geometry
 
 # GB 50016 表 3.7.4 疏散距离限值（单位：m）。
 # 注意：限值须以项目采用的 GB 50016 官方版本核对。
@@ -187,16 +187,19 @@ def main(argv=None):
     limit_mm = limit_m * 1000.0
 
     doc = load_dxf(args.dxf)
+    reasons = geometry_input_reasons(doc)
+    if reasons:
+        return unknown_geometry(reasons, args.json)
     rooms = find_rooms(doc, args.room_layer)
     exits = find_exits(doc, args.exit_layer)
     if not rooms:
-        print(f"错误：{args.room_layer} 图层上未找到闭合的房间多段线。",
-              file=sys.stderr)
-        return 2
+        return unknown_geometry([f"{args.room_layer} 图层未识别闭合房间"], args.json)
     if not exits:
-        print(f"错误：{args.exit_layer} 图层上未找到出口（POINT 或 INSERT）。",
-              file=sys.stderr)
-        return 2
+        return unknown_geometry([f"{args.exit_layer} 图层未识别出口候选"], args.json)
+    if not all(math.isfinite(v) for _, points in rooms for p in points for v in p):
+        return unknown_geometry(["房间坐标非有限数"], args.json)
+    if not all(math.isfinite(v) for p in exits for v in p):
+        return unknown_geometry(["出口坐标非有限数"], args.json)
 
     room_results = []
     issues = []
@@ -208,6 +211,7 @@ def main(argv=None):
         room_results.append(
             {
                 "room": room_no,
+                "measurement_type": "vertex_to_nearest_candidate_euclidean",
                 "worst_mm": round(worst, 1),
                 "worst_m": round(worst / 1000.0, 3),
                 "over_limit": over,
@@ -226,6 +230,10 @@ def main(argv=None):
             json.dumps(
                 {
                     "passed": passed,
+                    "screening_status": "NO_FLAG" if passed else "FLAG",
+                    "compliance_status": "UNKNOWN",
+                    "scope": "顶点到最近出口候选的直线距离；未验证真实安全出口、全部点及实际路径",
+                    "candidate_counts": {"rooms": len(rooms), "exits": len(exits)},
                     "category": args.category,
                     "fire_rating": args.fire_rating,
                     "floors": args.floors,
@@ -262,7 +270,7 @@ def main(argv=None):
             for issue in issues:
                 print(f"  - {issue}")
         else:
-            print("结论：全部通过，疏散距离未超限。")
+            print("筛查：房间顶点到出口候选的直线距离未触发暂定阈值；不能判定疏散合规。")
 
     return 0 if passed else 1
 

@@ -15,3 +15,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 6. 不提交企业图纸、设备参数、授权标准全文或敏感项目资料；公开测试仅使用合成或明确许可数据。
 
 当前仅是现有脚本的工作流入口；四态裁决及覆盖率尚未全部由统一引擎强制执行。
+
+净宽与疏散脚本的 passed 字段仅保留旧候选筛查兼容性；必须读取 screening_status 与 compliance_status。当前几何算法不产生 COMPLIANT/NONCOMPLIANT 的正式裁决。退出码 2 和 UNKNOWN 不得转写为通过。

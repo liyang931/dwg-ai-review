@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 FIXTURES = ROOT / "tests" / "fixtures"
-PY = ROOT / ".venv" / "bin" / "python"
+PY = sys.executable
 
 
 def run_script(script, *args):

@@ -113,6 +113,49 @@ def lookup(exact, standard, clause):
     return bool(entries), len(entries) == 1 and entries[0] is True
 
 
+def validate_confirmed_claims(claims, rules):
+    """Bind every recorded required reference, not only the first citation.
+
+    This tests identity and recorded verification status, never engineering
+    applicability or correctness of the original evidence.
+    """
+    exact = build_rule_index(rules)
+    by_id = {}
+    for r in rules:
+        by_id.setdefault(r.get("rule_id"), []).append(r)
+    failures = []
+    confirmed = [c for c in claims if c.get("result") == "成立"]
+    if not confirmed:
+        failures.append("无成立正例；禁止空集通过")
+    for claim in confirmed:
+        refs = claim.get("required_rule_refs")
+        if not isinstance(refs, list) or not refs:
+            failures.append(f"{claim.get('id')}：缺少完整 required_rule_refs")
+            continue
+        seen = set()
+        for ref in refs:
+            if not isinstance(ref, dict):
+                failures.append(f"{claim.get('id')}：引用结构无效")
+                continue
+            rid = ref.get("rule_id")
+            if not isinstance(rid, str) or not rid or rid in seen:
+                failures.append(f"{claim.get('id')}：rule_id 缺失或重复")
+                continue
+            seen.add(rid)
+            matches = by_id.get(rid, [])
+            std, clause = ref.get("standard"), ref.get("clause")
+            if (len(matches) != 1
+                    or norm(matches[0].get("standard")) != norm(std)
+                    or norm(matches[0].get("clause")) != norm(clause)
+                    or not lookup(exact, std, clause)[1]):
+                failures.append(f"{claim.get('id')}：{rid} 未通过完整引用门禁")
+        if not any(isinstance(r, dict) and
+                   norm(r.get("standard")) == norm(claim.get("standard")) and
+                   norm(r.get("clause")) == norm(claim.get("clause")) for r in refs):
+            failures.append(f"{claim.get('id')}：主引用未绑定")
+    return failures
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="评估 3#厂房审图校准回归集（claims.jsonl 对 rules.jsonl）。"
@@ -200,23 +243,7 @@ def main(argv=None):
     lines.append("")
 
     # 5. 回归检查：result 为“成立”的条目，其条文必须在库中且为 verified。
-    failures = []
-    for claim in claims:
-        if claim.get("result") != "成立":
-            continue
-        if not claim.get("clause"):
-            failures.append(f"{claim.get('id')}：成立但无条文号，无法核验")
-            continue
-        hit, verified = lookup(exact,
-                               claim.get("standard"), claim.get("clause"))
-        if not hit:
-            failures.append(f"{claim.get('id')}：条文 "
-                            f"{claim.get('standard')} {claim.get('clause')} "
-                            f"在 rules.jsonl 中未检索到")
-        elif not verified:
-            failures.append(f"{claim.get('id')}：条文 "
-                            f"{claim.get('standard')} {claim.get('clause')} "
-                            f"未通过核实状态、明确版本及唯一性门禁")
+    failures = validate_confirmed_claims(claims, rules)
     lines.append("五、回归检查（result 为“成立”的条目，其条文必须为 verified）")
     if failures:
         lines.append(f"  失败：{len(failures)} 项")

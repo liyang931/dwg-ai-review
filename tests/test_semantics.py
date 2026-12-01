@@ -23,7 +23,7 @@ import ezdxf
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 FIXTURES = ROOT / "tests" / "fixtures"
-PY = ROOT / ".venv" / "bin" / "python"
+PY = sys.executable
 
 sys.path.insert(0, str(SCRIPTS))
 

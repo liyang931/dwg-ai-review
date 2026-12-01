@@ -8,7 +8,7 @@
 量测方法（输出中同样写明）：
     (a) 门洞：取 WALL 图层上线段两两配对，若方向夹角 < 1° 且垂向偏移
         < 50mm 视为共线；沿线方向的缺口长度在 600–2000mm 之间时记为
-        一个门洞，缺口长度即实测净宽。名义宽取缺口中点 1.5m 内最近的
+        一个门洞，缺口长度是墙线间几何量，不是有效通行净宽。名义宽取缺口中点 1.5m 内最近的
         INSERT 图块，若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
         名义宽 = 前两位数字 × 100mm；否则名义宽记“未提供”。
     (b) 走道：取 WALL 图层上平行线段对，方向夹角 < 1°，垂向距离
@@ -41,8 +41,8 @@
         [--overlap-min 2000] [--insert-radius 1500] [--json]
 
 退出码：
-    0 = 全部通过；1 = 发现问题（实测净宽小于最小净宽）；
-    2 = 文件/参数错误。
+    0 = 已识别候选未触发阈值；1 = 候选触发阈值；
+    2 = 文件/参数错误或输入不足。所有结果仍需工程复核。
 """
 
 import argparse
@@ -54,14 +54,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dwg_common import iter_inserts, iter_lines, load_dxf
+from dwg_common import (iter_inserts, iter_lines, load_dxf,
+                        geometry_input_reasons, unknown_geometry)
 
 # 门图块命名正则：M + 两位宽（×100mm）+ 两位高，如 M1021 -> 名义宽 1000mm
 DOOR_BLOCK_RE = re.compile(r"^M(\d{2})(\d{2})$")
 
 METHOD_TEXT = (
     "量测方法：(a) 门洞净宽——WALL 图层上共线（方向夹角 < 1°、垂向偏移 < 50mm）"
-    "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度即实测净宽；"
+    "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度是墙线间几何量，不是有效通行净宽；"
     "(b) 走道净宽——WALL 图层上平行线段对（方向夹角 < 1°）的垂向距离"
     "（1000–3000mm），且沿线重叠投影长度 > 2000mm。"
     "名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，"
@@ -248,17 +249,30 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
     args = parser.parse_args(argv)
 
-    if args.min_width <= 0 or args.gap_min < 0 or args.gap_max <= args.gap_min:
-        print("错误：阈值参数非法（--min-width 须 > 0，须有 gap-min < gap-max）。",
-              file=sys.stderr)
-        return 2
+    numeric = (args.min_width, args.gap_min, args.gap_max, args.angle_tol,
+               args.offset_tol, args.corridor_min, args.corridor_max,
+               args.overlap_min, args.insert_radius)
+    if (not all(math.isfinite(x) for x in numeric)
+            or args.min_width <= 0 or args.gap_min < 0
+            or args.gap_max <= args.gap_min
+            or not 0 < args.angle_tol <= 90 or args.offset_tol <= 0
+            or not 0 <= args.corridor_min < args.corridor_max
+            or args.overlap_min < 0 or args.insert_radius <= 0):
+        return unknown_geometry(["阈值参数非法或非有限数"], args.json)
 
     doc = load_dxf(args.dxf)
+    reasons = geometry_input_reasons(doc)
+    if reasons:
+        return unknown_geometry(reasons, args.json)
     wall_segments = [
         _segment(line)
         for line in iter_lines(doc)
         if line.dxf.layer == args.wall_layer
     ]
+    if not wall_segments or not all(math.isfinite(v)
+                                    for segment in wall_segments
+                                    for point in segment for v in point):
+        return unknown_geometry(["墙线缺失或坐标非有限数"], args.json)
     inserts = list(iter_inserts(doc))
 
     issues = []
@@ -308,13 +322,21 @@ def main(argv=None):
                 f"走道净宽 {width}mm 小于最小净宽 {args.min_width}mm"
             )
 
-    passed = not issues
+    if not door_results and not corridor_results:
+        return unknown_geometry(["未识别到门洞或走道候选；不能推断不存在或合规"], args.json)
+
+    passed = not issues  # Legacy field: candidate screening only.
 
     if args.json:
         print(
             json.dumps(
                 {
                     "passed": passed,
+                    "screening_status": "NO_FLAG" if passed else "FLAG",
+                    "compliance_status": "UNKNOWN",
+                    "scope": "仅墙线候选；不是有效通行净宽；候选范围外未检查",
+                    "candidate_counts": {"doors": len(door_results),
+                                         "corridors": len(corridor_results)},
                     "method": METHOD_TEXT,
                     "min_width_mm": args.min_width,
                     "doors": door_results,
@@ -354,7 +376,7 @@ def main(argv=None):
             for issue in issues:
                 print(f"  - {issue}")
         else:
-            print("结论：全部通过，门洞与走道净宽均不小于最小净宽。")
+            print("筛查：已识别候选未触发阈值；不代表有效通行净宽合规。")
 
     return 0 if passed else 1
 
