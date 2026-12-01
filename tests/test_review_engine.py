@@ -1,5 +1,6 @@
 """Synthetic decision tests; no engineering standard is asserted."""
 import copy
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from review_engine import evaluate_numeric, screening_to_decision, summarize
+from review_trust import canonical_hash
 
 
 def ev(kind):
@@ -149,8 +151,24 @@ class TestDecisionEngine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "review.json"
             f.write_text(json.dumps(data), encoding="utf-8")
-            p = subprocess.run([sys.executable, str(ROOT/"scripts"/"review_cli.py"),
-                                str(f)], capture_output=True, text=True, timeout=20)
+            root = Path(tmp)
+            artifact = root / "fixture.txt"
+            artifact.write_bytes(b"synthetic fixture")
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            self.rule["source"].update(artifact_id="synthetic", artifact_sha256=digest)
+            for k in ("applicability_evidence", "measurement_evidence"):
+                self.fact[k]["artifact_sha256"] = digest
+            f.write_text(json.dumps(data), encoding="utf-8")
+            manifest = root / "trusted.json"
+            manifest.write_text(json.dumps({
+                "plan_sha256": canonical_hash(data["plan"]),
+                "approvals": {"r1": canonical_hash(data["items"]["r1"])},
+                "artifacts": {"synthetic": "fixture.txt"}}), encoding="utf-8")
+            cmd = [sys.executable, str(ROOT/"scripts"/"review_cli.py"), str(f)]
+            untrusted = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            self.assertEqual(json.loads(untrusted.stdout)["decisions"]["r1"]["status"], "UNKNOWN")
+            p = subprocess.run(cmd + ["--trusted-manifest", str(manifest)],
+                               capture_output=True, text=True, timeout=20)
             self.assertEqual(p.returncode, 0, p.stderr)
             report = json.loads(p.stdout)
             self.assertEqual(report["decisions"]["r1"]["status"], "COMPLIANT")

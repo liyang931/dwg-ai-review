@@ -8,8 +8,8 @@ from decimal import Decimal, InvalidOperation
 import re
 
 STATES = ("COMPLIANT", "NONCOMPLIANT", "UNKNOWN", "NOT_APPLICABLE")
-UNITS = {"mm", "m", "m2", "Pa", "h", "count"}
-COMPARATORS = {"ge", "le"}
+UNITS = ("mm", "m", "m2", "Pa", "h", "count")
+COMPARATORS = ("ge", "le")
 HASH = re.compile(r"[0-9a-f]{64}")
 
 
@@ -62,7 +62,10 @@ def result(state, reason, **extra):
 
 
 def evaluate_numeric(rule, fact, gates):
-    """Compare a reviewed measurement interval to an inclusive limit.
+    """Compare a trusted, reviewed measurement interval to an inclusive limit.
+
+    Direct API callers must enforce their own trust boundary; the CLI uses
+    review_trust to require an independent manifest and artifact byte hashes.
 
     A numeric rule is a single, already interpreted predicate. Applicability
     and exceptions must be resolved by the local reviewer. Unknown blocks
@@ -138,7 +141,7 @@ def summarize(plan, decisions):
     missing = []
     for key in plan:
         d = decisions.get(key)
-        if d is None:
+        if key not in decisions:
             missing.append(key)
             continue
         if not isinstance(d, dict) or d.get("status") not in STATES:

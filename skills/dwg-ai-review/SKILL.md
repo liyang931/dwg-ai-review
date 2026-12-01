@@ -19,3 +19,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 净宽与疏散脚本的 passed 字段仅保留旧候选筛查兼容性；必须读取 screening_status 与 compliance_status。当前几何算法不产生 COMPLIANT/NONCOMPLIANT 的正式裁决。退出码 2 和 UNKNOWN 不得转写为通过。
 
 统一裁决入口：python scripts/review_cli.py local-review.json。先独立制定规则×对象×范围审查计划，再记录每项的原脚本筛查 JSON 或可信本地人工复核数据。详见 docs/v03-decision-kernel.md。禁止模型自行填写 approved、reviewer、review_id 或假造 SHA-256；缺乏可信人工审批时只使用 screening 模式。所有覆盖率仅针对已声明计划，不能代替真实漏报率。
+
+正式数值裁决 CLI 必须由独立人工控制的 --trusted-manifest 提供计划和项目哈希及证据文件映射，默认没有 manifest 时为 UNKNOWN。不得由模型生成、改写或自行批准 manifest。详见 docs/v03-trust-and-sampling.md。疏散模块的 worst_mm 是采样下界，不是实际疏散路径长度。
