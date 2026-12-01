@@ -27,3 +27,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 工具调用契约按需读取 [references/tool-contracts.md](references/tool-contracts.md)。门洞/走道候选现可携带原始图元 handle、子线段序号和坐标；这些只证明候选几何来源，不证明构件身份或工程合规。
 
 新增设计关系审查：按需读取 [references/design-grammar.md](references/design-grammar.md)。通过本地 CLI scripts/design_relations.py 或 MCP screen_design_relations 对已提取的图册快照、图纸引用、详图索引及同对象同口径属性进行筛查。不得把未提供文件、未识别构件或不同测量口径直接认定为设计错误。所有结果是候选，非工程合规裁决。
+
+需要复核净宽候选的空间位置时，可在本地执行 python scripts/render_width_evidence.py drawing.dxf evidence.svg --min-width 900 --kind door --index 0（阈值仅示例）。程序重新执行筛查并绑定源文件哈希及图元句柄；输出是两个真实源线段的证据示意，不是原图截图、设计图或正式裁决。不得用生成图替代原图与坐标核对。参见 docs/procedural-visual-review.md。
