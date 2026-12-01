@@ -1,0 +1,142 @@
+"""Read-only, local MCP adapter; delegates to existing checkers.
+
+This is not a process sandbox. The operator must configure a dedicated project
+directory containing only data permitted for disclosure to the MCP client.
+"""
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from review_engine import screening_to_decision, summarize
+
+MAX_DXF_BYTES = 50 * 1024 * 1024
+MAX_RESULT_BYTES = 1024 * 1024
+CHECKERS = {"check_input_gates.py", "check_semantics.py",
+            "check_clear_width.py", "check_egress_distance.py"}
+
+
+def unknown(reason):
+    return {"screening_status": "UNKNOWN", "compliance_status": "UNKNOWN",
+            "reason": reason}
+
+
+def resolve_drawing(relative_path):
+    configured = os.environ.get("DWG_REVIEW_ROOT")
+    if not configured:
+        raise ValueError("project root not configured")
+    supplied = Path(relative_path)
+    if supplied.is_absolute() or ".." in supplied.parts or supplied.suffix.lower() != ".dxf":
+        raise ValueError("expected a relative DXF path")
+    root = Path(configured).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("invalid project root")
+    path = (root / supplied).resolve(strict=True)
+    if not path.is_relative_to(root) or path.suffix.lower() != ".dxf" or not path.is_file():
+        raise ValueError("drawing outside permitted root or not a DXF file")
+    if path.stat().st_size > MAX_DXF_BYTES:
+        raise ValueError("drawing too large for this adapter")
+    return path
+
+
+def run_json(script, args):
+    """Run a fixed repository script; no shell, caller-controlled script or raw options."""
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), *args], cwd=ROOT,
+            capture_output=True, timeout=45, check=False,
+            env={**os.environ, "PYTHONUTF8": "1"})
+        if len(proc.stdout) > MAX_RESULT_BYTES:
+            return None, proc.returncode, "output_limit"
+        if proc.returncode not in (0, 1, 2):
+            return None, proc.returncode, "checker_failed"
+        try:
+            data = json.loads(proc.stdout.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            return None, proc.returncode, "no_structured_result"
+        return data, proc.returncode, None
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None, "checker_failed_or_timed_out"
+
+
+def check(name, drawing, options=()):
+    if name not in CHECKERS:
+        return unknown("unsupported_checker")
+    try:
+        path = resolve_drawing(drawing)
+    except (ValueError, OSError, RuntimeError, TypeError):
+        return unknown("drawing_unavailable_or_outside_project")
+    data, code, error = run_json(ROOT / "scripts" / name,
+                                 [str(path), *options, "--json"])
+    if error or not isinstance(data, dict):
+        return unknown(error or "invalid_checker_result")
+    # Input gate reports may contain external reference paths. Do not return
+    # these paths or free-form diagnostics to the client.
+    if name == "check_input_gates.py":
+        data = {k: data[k] for k in ("insunits", "unit_name", "xref_inserts",
+                "proxy_entities", "max_nesting_depth", "cyclic_block_reference",
+                "modelspace_entities", "paperspace_entities", "duplicate_extra")
+                if k in data}
+        data["scope"] = "input quality report only"
+    else:
+        data = {k: v for k, v in data.items() if k != "passed"}
+    flag = data.get("screening_status")
+    if code == 2 or flag not in ("FLAG", "NO_FLAG", "UNKNOWN"):
+        flag = "UNKNOWN"
+    return {"screening_status": flag, "compliance_status": "UNKNOWN",
+            "checker_exit_code": code, "details": data}
+
+
+def inspect(drawing):
+    return {"compliance_status": "UNKNOWN",
+            "input_quality": check("check_input_gates.py", drawing),
+            "semantics": check("check_semantics.py", drawing)}
+
+
+def width(drawing, min_width_mm, wall_layer):
+    if (not isinstance(min_width_mm, (int, float)) or isinstance(min_width_mm, bool)
+            or not math.isfinite(min_width_mm) or min_width_mm <= 0
+            or not isinstance(wall_layer, str) or not 0 < len(wall_layer) <= 255):
+        return unknown("invalid_screening_parameters")
+    return check("check_clear_width.py", drawing,
+                 (f"--min-width={min_width_mm}", f"--wall-layer={wall_layer}"))
+
+
+def egress(drawing, category, fire_rating, floors, room_layer, exit_layer):
+    if (category not in ("甲类", "乙类", "丙类")
+            or fire_rating not in ("一级", "二级", "三级")
+            or floors not in ("单层", "多层", "高层", "地下")
+            or not all(isinstance(x, str) and 0 < len(x) <= 255
+                       for x in (room_layer, exit_layer))):
+        return unknown("invalid_screening_parameters")
+    return check("check_egress_distance.py", drawing,
+                 (f"--category={category}", f"--fire-rating={fire_rating}",
+                  f"--floors={floors}", f"--room-layer={room_layer}",
+                  f"--exit-layer={exit_layer}"))
+
+
+def search(query, limit):
+    if (not isinstance(query, str) or not query.strip() or len(query) > 500
+            or type(limit) is not int or not 1 <= limit <= 20):
+        return {"status": "UNKNOWN", "reason": "invalid_query", "candidates": []}
+    data, code, error = run_json(ROOT / "rules" / "retrieve.py",
+                                 ["--json", "--limit", str(limit), "--", query])
+    if error or code != 0 or not isinstance(data, list):
+        return {"status": "UNKNOWN", "reason": "no_structured_candidates",
+                "candidates": []}
+    return {"status": "CANDIDATES_ONLY", "requires_original_source_review": True,
+            "candidates": data[:limit]}
+
+
+def coverage(plan, screenings):
+    if not isinstance(screenings, dict):
+        return {"status": "UNKNOWN", "reason": "invalid_screenings"}
+    try:
+        return summarize(plan, {key: screening_to_decision(payload)
+                                for key, payload in screenings.items()})
+    except (ValueError, TypeError):
+        return {"status": "UNKNOWN", "reason": "invalid_plan"}
