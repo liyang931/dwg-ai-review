@@ -24,3 +24,5 @@ This change adds source handles for supported straight wall segments and
 read-only protocol hints. It does not implement nested block expansion, curved
 walls, actual clear openings, or route topology. No benchmark labels changed;
 only the polyline case graduates from known-gap status to a required gate.
+
+Next reuse increment: ezdxf INSERT.matrix44() for nested block geometry, rather than manually implementing base-point/rotation/scale transforms. See docs/nested-cad-geometry.md for supported domain, source lineage and limitations. Upstream: https://ezdxf.readthedocs.io/en/stable/blocks/insert.html .

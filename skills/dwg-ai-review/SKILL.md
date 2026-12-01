@@ -29,3 +29,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 新增设计关系审查：按需读取 [references/design-grammar.md](references/design-grammar.md)。通过本地 CLI scripts/design_relations.py 或 MCP screen_design_relations 对已提取的图册快照、图纸引用、详图索引及同对象同口径属性进行筛查。不得把未提供文件、未识别构件或不同测量口径直接认定为设计错误。所有结果是候选，非工程合规裁决。
 
 需要复核净宽候选的空间位置时，可在本地执行 python scripts/render_width_evidence.py drawing.dxf evidence.svg --min-width 900 --kind door --index 0（阈值仅示例）。程序重新执行筛查并绑定源文件哈希及图元句柄；输出是两个真实源线段的证据示意，不是原图截图、设计图或正式裁决。不得用生成图替代原图与坐标核对。参见 docs/procedural-visual-review.md。
+
+嵌套墙线源定位使用 insert_path＋handle＋segment_index（限同一图纸版本），不能仅用块定义句柄当作构件实例。先核对图层0继承和坐标变换；遇阵列、循环、倾斜、非等比缩放或超预算返回 UNKNOWN。

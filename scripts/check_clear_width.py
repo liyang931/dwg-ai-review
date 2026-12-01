@@ -25,8 +25,8 @@
       见 --help。
 
 局限：
-    - 支持模型空间平面 LINE 与零宽直线型 LWPOLYLINE；墙图层上的曲线、
-      填充、图块及非平面图元返回 UNKNOWN。嵌套块及其他图层仍需独立复核。
+    - 支持模型空间及受限嵌套 INSERT 内的平面 LINE 与零宽直线型 LWPOLYLINE；
+      曲线、填充、阵列、非等比缩放和非平面图元返回 UNKNOWN。门标记仍仅取模型空间。
     - 门洞只认“共线墙段留缺口”的画法；墙段画成单线加门图块、
       或缺口两侧墙段不共线时，会漏测或误判，需人工复核。
     - 走道只认“两条平行长墙线”的画法；走道两侧墙线分段、
@@ -350,7 +350,7 @@ def main(argv=None):
                     "passed": passed,
                     "screening_status": "NO_FLAG" if passed else "FLAG",
                     "compliance_status": "UNKNOWN",
-                    "scope": "模型空间指定图层的直线墙线候选；不是有效通行净宽；候选范围外未检查",
+                    "scope": "模型空间及受限嵌套块中指定有效图层的直线墙线候选；不是有效通行净宽；候选范围外未检查",
                     "wall_segment_count": len(wall_segments),
                     "candidate_counts": {"doors": len(door_results),
                                          "corridors": len(corridor_results)},
