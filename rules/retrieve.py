@@ -14,7 +14,7 @@
     python retrieve.py --json "疏散距离"        # 以 JSON 输出结果
 
 规则：
-- 精确查找优先：命中则只返回精确结果；未命中再走关键词检索。
+- 明确标准号＋条号或条号查询：只精确查找；无精确结果不得转为关键词命中。其他关键词查询可走 BM25。
 - 关键词检索为 BM25 风格打分（词频＋文档长度归一化），不含向量检索。
 - 查不到返回“未找到，判待核实”，不编造条文号。
 - status 为 pending 的规则会在输出中标注“待核实，不得作为引用依据”；
@@ -83,6 +83,27 @@ def std_short(standard):
     return normalize(m.group(1)) if m else normalize(standard)
 
 
+def identity_parts(query):
+    """Parse explicit GB identities without erasing edition or subclause.
+
+    Bare dotted identities are exact-only too. Unsupported explicit GB clause
+    syntax is still routed to exact-only by is_identity_query, not BM25.
+    """
+    q = normalize(query)
+    m = re.fullmatch(r"(gb(?:/t)?\d+(?:-\d{4}(?:\(\d{4}年版\))?)?)?(表|§|第)?(\d+(?:\.\d+)+)(?:条)?(?:(?:第(\d+)款)|\((\d+)\))?", q)
+    if not m:
+        return None
+    standard, kind, number, sub1, sub2 = m.groups()
+    return standard or "", "table" if kind=="表" else "article", number, sub1 or sub2 or ""
+
+
+def is_identity_query(query):
+    q = normalize(query)
+    return (identity_parts(q) is not None
+            or bool(re.search(r"gb(?:/t)?\d+(?:-\d{4})?.*\d+\.\d+",q))
+            or bool(re.fullmatch(r"[a-z]+-\d+",q)))
+
+
 def exact_lookup(rules, query):
     """条文号精确查找：支持 clause 本身，或 标准号＋clause 的组合。"""
     q = normalize(query)
@@ -99,6 +120,12 @@ def exact_lookup(rules, query):
         }
         if q and q in candidates:
             hits.append(rule)
+            continue
+        requested = identity_parts(q)
+        actual = identity_parts(std+clause)
+        if requested and actual and requested[1:] == actual[1:]:
+            if requested[0] in ("", actual[0], short):
+                hits.append(rule)
     return hits
 
 
@@ -209,13 +236,18 @@ def main(argv=None):
     hits = exact_lookup(rules, query)
     mode = "精确命中"
     scored = None
-    if not hits and not args.clause:
+    exact_only = bool(args.clause) or is_identity_query(query)
+    if not hits and not exact_only:
         scored = bm25_search(rules, query, limit=args.limit)
         hits = [rule for _, rule in scored]
         mode = "关键词命中"
 
     if not hits:
-        print("未找到，判待核实")
+        if args.json:
+            print(json.dumps({"status":"NO_EXACT_MATCH" if exact_only else "NO_CANDIDATES",
+                              "candidates":[]}, ensure_ascii=False))
+        else:
+            print("无精确结果，判待核实" if exact_only else "未找到，判待核实")
         return 1
 
     if args.json:
