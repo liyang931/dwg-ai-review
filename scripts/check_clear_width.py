@@ -8,8 +8,8 @@
 量测方法（输出中同样写明）：
     (a) 门洞：取 WALL 图层上线段两两配对，若方向夹角 < 1° 且垂向偏移
         < 50mm 视为共线；沿线方向的缺口长度在 600–2000mm 之间时记为
-        一个门洞，缺口长度是墙线间几何量，不是有效通行净宽。名义宽取缺口中点 1.5m 内最近的
-        INSERT 图块，若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
+        一个门洞，缺口长度是墙线间几何量，不是有效通行净宽。名义宽取缺口中点 1.5m 内最近的已识别门标记
+        INSERT 图块（等距歧义不取），若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
         名义宽 = 前两位数字 × 100mm；否则名义宽记“未提供”。
     (b) 走道：取 WALL 图层上近似平行线段对，方向夹角 < 1°，有限线段最短距离
         1000–3000mm，且双向纵向投影重叠均 > 2000mm。该距离只是候选几何量。
@@ -26,7 +26,7 @@
 
 局限：
     - 支持模型空间及受限嵌套 INSERT 内的平面 LINE 与零宽直线型 LWPOLYLINE；
-      曲线、填充、阵列、非等比缩放和非平面图元返回 UNKNOWN。门标记仍仅取模型空间。
+      曲线、填充、阵列、非等比缩放和非平面图元返回 UNKNOWN。门标记与墙线共用嵌套坐标变换。
     - 门洞只认“共线墙段留缺口”的画法；墙段画成单线加门图块、
       或缺口两侧墙段不共线时，会漏测或误判，需人工复核。
     - 走道只认“两条平行长墙线”的画法；走道两侧墙线分段、
@@ -49,7 +49,6 @@
 import argparse
 import json
 import math
-import re
 import sys
 from pathlib import Path
 
@@ -58,11 +57,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shapely.geometry import LineString, box
 from shapely.strtree import STRtree
 from wall_geometry import extract_wall_segments
-from dwg_common import (iter_inserts, load_dxf,
+from dwg_common import (load_dxf,
                         geometry_input_reasons, unknown_geometry)
 
-# 门图块命名正则：M + 两位宽（×100mm）+ 两位高，如 M1021 -> 名义宽 1000mm
-DOOR_BLOCK_RE = re.compile(r"^M(\d{2})(\d{2})$")
 
 METHOD_TEXT = (
     "量测方法：(a) 门洞净宽——WALL 图层上共线（方向夹角 < 1°、垂向偏移 < 50mm）"
@@ -217,27 +214,23 @@ def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol, with_in
     return widths
 
 
-def nearest_nominal_width(inserts, midpoint, radius):
-    """取缺口中点 radius 内最近的 INSERT 图块，解析名义宽。
+def markers_near(markers, midpoint, radius):
+    ranked=[]
+    for marker in markers:
+        x,y=marker["anchor_xy_mm"]
+        dist=math.hypot(x-midpoint[0],y-midpoint[1])
+        if dist<=radius:
+            ranked.append((dist,marker))
+    return sorted(ranked,key=lambda item:item[0])
 
-    返回 (名义宽 mm 或 None, 图块名或 None)；最近图块名不匹配
-    M + 四位数字时，名义宽记为 None（即“未提供”）。
-    """
-    best = None
-    best_dist = None
-    for insert in inserts:
-        pos = insert.dxf.insert
-        dist = math.hypot(pos.x - midpoint[0], pos.y - midpoint[1])
-        if dist <= radius and (best_dist is None or dist < best_dist):
-            best = insert
-            best_dist = dist
-    if best is None:
-        return None, None
-    name = best.dxf.name
-    match = DOOR_BLOCK_RE.match(name)
-    if not match:
-        return None, name
-    return int(match.group(1)) * 100, name
+
+def nearest_door_marker(markers, midpoint, radius):
+    """Return nearest recognized marker, or None on an equal-distance tie."""
+    ranked=markers_near(markers,midpoint,radius)
+    if not ranked or (len(ranked)>1 and math.isclose(ranked[0][0],ranked[1][0],
+                                                        rel_tol=0,abs_tol=1e-6)):
+        return None
+    return {**ranked[0][1],"distance_to_gap_midpoint_mm":ranked[0][0]}
 
 
 def main(argv=None):
@@ -304,12 +297,12 @@ def main(argv=None):
     reasons = geometry_input_reasons(doc)
     if reasons:
         return unknown_geometry(reasons, args.json)
-    wall_segments, wall_sources, wall_reasons = extract_wall_segments(doc, args.wall_layer)
+    markers = []
+    wall_segments, wall_sources, wall_reasons = extract_wall_segments(doc, args.wall_layer, door_markers=markers)
     if wall_reasons:
         return unknown_geometry(wall_reasons, args.json)
     if not wall_segments:
         return unknown_geometry(["墙线缺失"], args.json)
-    inserts = list(iter_inserts(doc))
 
     issues = []
     hints = []
@@ -325,15 +318,15 @@ def main(argv=None):
             continue
         small_gap = gap < args.gap_min
         if small_gap:
-            marker = any(DOOR_BLOCK_RE.fullmatch(i.dxf.name)
-                         and math.hypot(i.dxf.insert.x - mid[0],
-                                        i.dxf.insert.y - mid[1]) <= min(150, gap / 2)
-                         for i in inserts)
-            if not marker:
+            nearby = markers_near(markers, mid, min(150, gap / 2, args.insert_radius))
+            if len(nearby) != 1:
                 continue
-        nominal, block_name = nearest_nominal_width(
-            inserts, mid, args.insert_radius
-        )
+            # Use the same witness for eligibility and nominal-name evidence.
+            marker = {**nearby[0][1],"distance_to_gap_midpoint_mm":nearby[0][0]}
+        else:
+            marker = nearest_door_marker(markers, mid, args.insert_radius)
+        nominal = marker["nominal_mm"] if marker else None
+        block_name = marker["block"] if marker else None
         below_min = gap < args.min_width
         result = {
             "type": "door",
@@ -342,6 +335,8 @@ def main(argv=None):
             "candidate_basis": "small_gap_with_door_marker" if small_gap else "wall_gap",
             "nominal_mm": nominal,
             "block": block_name,
+            "door_marker": marker,
+            "nominal_basis": "unscaled block name convention; proximity candidate only" if marker else None,
             "midpoint": list(mid),
             "below_min_width": below_min,
         }
@@ -390,6 +385,7 @@ def main(argv=None):
                     "compliance_status": "UNKNOWN",
                     "scope": "模型空间及受限嵌套块中指定有效图层的直线墙线候选；不是有效通行净宽；候选范围外未检查",
                     "wall_segment_count": len(wall_segments),
+                    "recognized_door_marker_count": len(markers),
                     "candidate_counts": {"doors": len(door_results),
                                          "corridors": len(corridor_results)},
                     "method": METHOD_TEXT,

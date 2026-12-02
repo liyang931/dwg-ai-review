@@ -31,7 +31,7 @@ Tool annotations are advisory metadata, not OS isolation or authorization.
 
 screen_design_relations accepts a normalized package, not raw CAD. See design-grammar.md. Source locators and snapshot-scoped identities are required; no new file access or approval tool is exposed.
 
-Wall normalization now expands supported nested INSERT references using ezdxf.matrix44(). `insert_path` is the ordered parent-to-child INSERT handle/name chain; combine it with leaf handle and segment_index to locate an instance within the same source DXF version. Layer 0 inherits insertion layer. Unsupported transforms or expansion budgets produce UNKNOWN. Door marker matching remains top-level only.
+Wall normalization now expands supported nested INSERT references using ezdxf.matrix44(). `insert_path` is the ordered parent-to-child INSERT handle/name chain; combine it with leaf handle and segment_index to locate an instance within the same source DXF version. Layer 0 inherits insertion layer. Unsupported transforms or expansion budgets produce UNKNOWN. Recognized door marker INSERT anchors now share the wall traversal and world transform; the source marker carries the full path. Sub-window gaps require one unambiguous nearby marker. Proximity and block-name nominal width remain provisional, not actual door identity or clear width.
 
 ## Title candidate inventory
 

@@ -5,24 +5,30 @@ LWPOLYLINE, ultimately on the model XY plane. INSERT instance lineage is
 preserved; no explode, no destructive CAD editing, no wall-face inference.
 """
 import math
+import re
 from ezdxf.xclip import XClip
 
 MAX_DEPTH = 16
 MAX_VISITS = 100000
 MAX_SEGMENTS = 2000
+MAX_MARKERS = 2000
+DOOR_BLOCK_RE = re.compile(r"^M(\d{2})(\d{2})$")
 
 
 class GeometryLimit(ValueError):
     pass
 
 
-def extract_wall_segments(doc, layer):
+def extract_wall_segments(doc, layer, *, door_markers=None):
     """Return world-coordinate segments, source records, blocking reasons.
 
     A block definition handle identifies a definition, not an instance.
     Instance identity is (ordered INSERT handle path, leaf handle, segment index).
     Layer 0 inside a block inherits the effective insertion layer.
     Unsupported reachable inserts block the screening conservatively.
+    Optional door_markers receives recognized INSERT anchors in the same
+    world coordinate system and with the full instance lineage. A name is
+    a provisional marker, not independently established door identity.
     """
     segments, sources, reasons = [], [], []
     visits = 0
@@ -76,9 +82,23 @@ def extract_wall_segments(doc, layer):
                 except (ValueError, ArithmeticError):
                     reasons.append(label + " invalid block transformation")
                     continue
+                instance_path = path+({"insert_handle":handle,"block_name":name},)
+                match = DOOR_BLOCK_RE.fullmatch(name)
+                if door_markers is not None and match:
+                    # INSERT insertion coordinates belong to the parent space;
+                    # applying its own matrix would transform them twice.
+                    anchor = world(entity.dxf.insert, matrices)
+                    if (all(math.isfinite(v) for v in anchor) and anchor.z == 0
+                            and int(match.group(1)) > 0):
+                        if len(door_markers) >= MAX_MARKERS:
+                            raise GeometryLimit("door marker budget exceeded")
+                        door_markers.append({"handle":handle,"block":name,
+                            "layer":effective,"source_layer":raw_layer,
+                            "insert_path":list(instance_path),
+                            "anchor_xy_mm":[anchor.x,anchor.y],
+                            "nominal_mm":int(match.group(1))*100})
                 walk(block, effective, matrices+(matrix,),
-                     path+({"insert_handle":handle,"block_name":name},),
-                     ancestors+(key,))
+                     instance_path, ancestors+(key,))
                 continue
 
             if effective.casefold() != layer.casefold():

@@ -125,3 +125,79 @@ class TestNestedGeometry(unittest.TestCase):
             self.assertEqual(r["compliance_status"],"UNKNOWN")
             self.assertAlmostEqual(r["doors"][0]["measured_mm"],850)
             self.assertTrue(all(s["insert_path"] for s in r["doors"][0]["source_segments"]))
+
+    def make_small_gap(self, marker_count=1, transform=None):
+        inner=self.doc.blocks.new("INNER")
+        inner.add_line((0,0),(1000,0))
+        inner.add_line((1400,0),(2400,0))
+        self.doc.blocks.new("M0921",base_point=(50,100))
+        markers=[inner.add_blockref("M0921",(1200,0)) for _ in range(marker_count)]
+        outer=self.doc.blocks.new("OUTER")
+        child=outer.add_blockref("INNER",(500,100),dxfattribs={"rotation":90})
+        top=self.m.add_blockref("OUTER",(10000,20000),
+                dxfattribs={"layer":"WALL",**(transform or {})})
+        return markers,child,top
+
+    def run_width(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"nested.dxf"
+            self.doc.saveas(path)
+            p=subprocess.run([sys.executable,str(ROOT/"scripts"/"check_clear_width.py"),
+                              str(path),"--json"],capture_output=True,text=True,timeout=30)
+            return p.returncode,json.loads(p.stdout)
+
+    def test_nested_small_gap_marker_same_transform(self):
+        markers,child,top=self.make_small_gap(transform={"rotation":90,"xscale":-1})
+        code,r=self.run_width()
+        self.assertEqual(code,1)
+        self.assertEqual(r["screening_status"],"FLAG")
+        self.assertEqual(r["compliance_status"],"UNKNOWN")
+        self.assertEqual(len(r["doors"]),1)
+        door=r["doors"][0]
+        self.assertAlmostEqual(door["measured_mm"],400)
+        marker=door["door_marker"]
+        self.assertEqual(marker["handle"],markers[0].dxf.handle)
+        self.assertEqual(marker["layer"],"WALL")
+        self.assertEqual(marker["source_layer"],"0")
+        self.assertEqual([v["insert_handle"] for v in marker["insert_path"]],
+                         [top.dxf.handle,child.dxf.handle,markers[0].dxf.handle])
+        self.assertAlmostEqual(marker["anchor_xy_mm"][0],8700)
+        self.assertAlmostEqual(marker["anchor_xy_mm"][1],19500)
+        self.assertAlmostEqual(marker["distance_to_gap_midpoint_mm"],0)
+        self.assertEqual(door["nominal_mm"],900)
+
+    def test_small_gap_without_marker_remains_unknown(self):
+        self.make_small_gap(marker_count=0)
+        code,r=self.run_width()
+        self.assertEqual(code,2)
+        self.assertEqual(r["screening_status"],"UNKNOWN")
+
+    def test_multiple_nearby_markers_remain_unknown(self):
+        self.make_small_gap(marker_count=2)
+        code,r=self.run_width()
+        self.assertEqual(code,2)
+        self.assertEqual(r["screening_status"],"UNKNOWN")
+
+    def test_top_level_marker_at_world_position(self):
+        self.make_small_gap(marker_count=0)
+        marker=self.m.add_blockref("M0921",(10500,21300))
+        code,r=self.run_width()
+        self.assertEqual(code,1)
+        self.assertAlmostEqual(r["doors"][0]["measured_mm"],400)
+        self.assertEqual(r["doors"][0]["door_marker"]["handle"],marker.dxf.handle)
+
+    def test_off_plane_marker_not_used(self):
+        self.make_small_gap(marker_count=0)
+        self.m.add_blockref("M0921",(10500,21300,100))
+        code,r=self.run_width()
+        self.assertEqual(code,2)
+        self.assertEqual(r["screening_status"],"UNKNOWN")
+
+    def test_marker_nominal_witness_not_unrelated_insert(self):
+        markers,child,top=self.make_small_gap()
+        self.doc.blocks.new("UNRELATED")
+        self.m.add_blockref("UNRELATED",(10500,21300))
+        code,r=self.run_width()
+        self.assertEqual(code,1)
+        self.assertEqual(r["doors"][0]["door_marker"]["handle"],markers[0].dxf.handle)
+        self.assertEqual(r["doors"][0]["nominal_mm"],900)

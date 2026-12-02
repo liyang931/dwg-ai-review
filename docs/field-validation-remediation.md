@@ -25,3 +25,5 @@ files. Symlink test may skip on Windows without symlink privilege; report
 this explicitly. Never publish the internal report or source project data.
 
 SW-09 first increment: title candidate extraction by layout and nested INSERT, explicit tags and labels, source evidence, independent UNKNOWN handling. Synthetic controls added. Actual field recognition still requires a local rerun and independently annotated frame inventory; no claim that real-world 0/27 is resolved.
+
+SW-02: reuse the existing wall traversal to extract recognized door marker anchors in world coordinates, with full INSERT lineage and unique near-gap witness. Regression cases cover 400 mm nested mirror/rotation/translation, layer inheritance, missing/ambiguous markers, top-level witness, nonplanar marker and unrelated INSERT. Does not change the fixed 18-case benchmark, actual door semantics or SW-03 scope gate. Local field rerun still required.
