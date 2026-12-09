@@ -37,3 +37,7 @@ description: Assist with evidence-based review of DXF construction drawings and 
 图签索引优先调用 inspect_title_blocks 或 scripts/check_title_block.py。按 layout、insert_path 和原始字段 handle 区分候选实例。图签未识别不等于缺项；完整候选数量也不是实际图册总数。多图框、目录及设计发行快照仍需独立核实，未核实不得作为跨图唯一身份。
 
 分离标签与值的图签可用人工校准的图框/单元格模板：inspect_title_blocks(drawing, calibration) 或 scripts/title_cells.py。校准文件为授权本地目录内相对 JSON，绑定 DXF 哈希、布局、图框三角点及归一化标签和值区域；每个字段需唯一标签和值，多个候选不猜。所有输出仍为 UNKNOWN，已识别候选不等于图框总数。参见 docs/title-cell-calibration.md。
+
+实地试用依照 docs/project-pilot.md。对陌生图册先核对发行目录与修订，再通过 inspect_dxf(drawing, profile) 查未知图层和实体类型，从原生 DWG 样本核实语义后才应用项目映射。转档用 scripts/convert_dwg.py 记录哈希、诊断和失败原因。MCP 集合可能只返回预览，需完整证据时在本地跑对应 CLI，检查省略数量与 UNKNOWN。
+
+工程量初筛使用 screen_quantities(drawing, profile, boq) 或 scripts/quantity_review.py。只量测经定位选择的顶层模型空间图元。图面计算量、清单工程量、现场完成量分别记录。单位未定、代理、外参、错口径、同项重复或证据缺失时停止确定对应差额或结论。

@@ -69,6 +69,12 @@ class TestAdapter(unittest.TestCase):
         with patch("adapter.subprocess.run",return_value=subprocess.CompletedProcess([],0,b"not json",b"")):
             self.assertEqual(adapter.run_json("checker",[]),(None,0,"no_structured_result"))
 
+    def test_undecodable_cad_annotation_diagnostic(self):
+        result = subprocess.CompletedProcess([], 0, b'{"text":"\\udcd0"}', b"")
+        with patch("adapter.subprocess.run", return_value=result):
+            self.assertEqual(adapter.run_json("checker", []),
+                             (None, 0, "checker_report_contains_undecodable_text"))
+
     def test_explicit_missing_identity(self):
         result=adapter.search("GB 55037-2022 第2.2.5条",5)
         self.assertEqual(result["status"],"NO_EXACT_MATCH")
@@ -158,7 +164,8 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     listed = await session.list_tools()
                     self.assertEqual({t.name for t in listed.tools},
                         {"inspect_dxf","screen_clear_width","screen_egress",
-                         "search_rules","summarize_screenings","screen_design_relations","inspect_title_blocks"})
+                         "search_rules","summarize_screenings","screen_design_relations","inspect_title_blocks",
+                         "screen_quantities"})
                     for tool in listed.tools:
                         self.assertIsNotNone(tool.annotations)
                         self.assertTrue(tool.annotations.readOnlyHint)
@@ -196,6 +203,10 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
                     inspected = await invoke("inspect_dxf", {"drawing":"width.dxf"})
                     self.assertEqual(inspected["input_quality"]["details"]["insunits"],4)
                     self.assertIn("details",inspected["semantics"])
+                    self.assertEqual(inspected["input_quality"]["details"]["xref_definition_count"], 0)
+                    quantity = await invoke("screen_quantities", {
+                        "drawing": "width.dxf", "profile": "../private.json"})
+                    self.assertEqual(quantity["reason"], "drawing_profile_or_boq_unavailable")
                     egress = await invoke("screen_egress", {"drawing":"egress.dxf",
                         "category":"甲类","fire_rating":"一级","floors":"多层"})
                     self.assertEqual(egress["screening_status"],"NO_FLAG")

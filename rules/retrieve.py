@@ -36,6 +36,7 @@ import math
 import os
 import re
 import sys
+import unicodedata
 
 DEFAULT_RULES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.jsonl")
 
@@ -77,55 +78,59 @@ def normalize(text):
     return "".join(out).lower()
 
 
-def std_short(standard):
-    """标准号简称，如 GB 50016-2014 -> gb50016；GB/T 11968-2020 -> gb/t11968。"""
-    m = re.search(r"(GB\s*/?\s*T?\s*\d+)", standard or "")
-    return normalize(m.group(1)) if m else normalize(standard)
+STANDARD_BASE = r"(?:gb|jgj|db\d{2}|cecs|t/cecs|cjj|jts|dl|sh|hg)(?:\s*/\s*t|t)?\s*\d+"
+EDITION = r"(?:-\d{4}(?:\(\d{4}年版\))?)?"
+STANDARD_TOKEN = re.compile(rf"(?<![a-z0-9]){STANDARD_BASE}{EDITION}(?![a-z0-9])")
+CLAUSE_IDENTITY = re.compile(
+    r"(表|§|第)?(\d+(?:\.\d+)+[a-z]?)(?:条)?(?:(?:第(\d+)款)|\((\d+)\))?"
+)
+RULE_ID = re.compile(r"(?<![a-z0-9])[a-z]+-\d+(?![a-z0-9-])")
+
+
+def standard_tokens(text):
+    normalized = unicodedata.normalize("NFKC", str(text or "")).lower()
+    normalized = normalized.translate(str.maketrans("–—−", "---"))
+    return [normalize(match.group()).replace("gbt", "gb/t")
+            for match in STANDARD_TOKEN.finditer(normalized)]
 
 
 def identity_parts(query):
-    """Parse explicit GB identities without erasing edition or subclause.
-
-    Bare dotted identities are exact-only too. Unsupported explicit GB clause
-    syntax is still routed to exact-only by is_identity_query, not BM25.
-    """
-    q = normalize(query)
-    m = re.fullmatch(r"(gb(?:/t)?\d+(?:-\d{4}(?:\(\d{4}年版\))?)?)?(表|§|第)?(\d+(?:\.\d+)+)(?:条)?(?:(?:第(\d+)款)|\((\d+)\))?", q)
-    if not m:
+    """Parse an identity without dropping the edition, table marker or subclause."""
+    q = normalize(query).translate(str.maketrans("–—−", "---")).replace("gbt", "gb/t")
+    match = re.fullmatch(rf"({STANDARD_BASE}{EDITION})?({CLAUSE_IDENTITY.pattern})", q)
+    if not match:
         return None
-    standard, kind, number, sub1, sub2 = m.groups()
-    return standard or "", "table" if kind=="表" else "article", number, sub1 or sub2 or ""
+    standard, _, kind, number, sub1, sub2 = match.groups()
+    return standard or "", "table" if kind == "表" else "article", number, sub1 or sub2 or ""
 
 
 def is_identity_query(query):
-    q = normalize(query)
-    return (identity_parts(q) is not None
-            or bool(re.search(r"gb(?:/t)?\d+(?:-\d{4})?.*\d+\.\d+",q))
-            or bool(re.fullmatch(r"[a-z]+-\d+",q)))
+    q = unicodedata.normalize("NFKC", str(query or "")).lower()
+    return (identity_parts(query) is not None or bool(standard_tokens(query))
+            or bool(RULE_ID.search(q))
+            or bool(re.search(r"(?:表|§|第)\s*\d+(?:\s*\.\s*\d+)+", q)))
 
 
 def exact_lookup(rules, query):
     """条文号精确查找：支持 clause 本身，或 标准号＋clause 的组合。"""
-    q = normalize(query)
+    q = normalize(query).translate(str.maketrans("–—−", "---")).replace("gbt", "gb/t")
+    requested = identity_parts(q)
+    requested_standard = q if re.fullmatch(rf"{STANDARD_BASE}{EDITION}", q) else None
     hits = []
     for rule in rules:
         clause = normalize(rule.get("clause", ""))
-        std = normalize(rule.get("standard", ""))
-        short = std_short(rule.get("standard", ""))
-        candidates = {
-            clause,
-            std + clause,
-            short + clause,
-            normalize(rule.get("rule_id", "")),
-        }
-        if q and q in candidates:
+        tokens = standard_tokens(rule.get("standard"))
+        # A reference that names multiple standards cannot establish clause ownership.
+        accepted = {tokens[0], tokens[0].split("-", 1)[0]} if len(tokens) == 1 else set()
+        actual = identity_parts(clause)
+        if (
+            (q and q in {clause, normalize(rule.get("rule_id"))})
+            or (requested_standard and requested_standard in accepted)
+            or any(q == standard + clause for standard in accepted if clause)
+            or (requested and actual and requested[1:] == actual[1:]
+                and (not requested[0] or requested[0] in accepted))
+        ):
             hits.append(rule)
-            continue
-        requested = identity_parts(q)
-        actual = identity_parts(std+clause)
-        if requested and actual and requested[1:] == actual[1:]:
-            if requested[0] in ("", actual[0], short):
-                hits.append(rule)
     return hits
 
 

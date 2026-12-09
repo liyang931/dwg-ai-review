@@ -187,18 +187,9 @@ def find_xrefs(doc):
 
 
 def count_proxy_entities(doc):
-    """统计模型空间与全部块定义内的代理实体数。"""
-    count = 0
-    for entity in doc.modelspace():
-        if entity.dxftype() == "ACAD_PROXY_ENTITY":
-            count += 1
-    for block in doc.blocks:
-        if block.name.startswith("*"):
-            continue
-        for entity in block:
-            if entity.dxftype() == "ACAD_PROXY_ENTITY":
-                count += 1
-    return count
+    """Count proxies once per stored entity, including layouts and anonymous blocks."""
+    return sum(entity.dxftype() == "ACAD_PROXY_ENTITY"
+               for block in doc.blocks for entity in block)
 
 
 def max_nesting_depth(doc):
@@ -258,8 +249,10 @@ def check_input_gates(doc, tolerance=1.0):
     xref_blocks, xref_inserts = find_xrefs(doc)
     proxy_count = count_proxy_entities(doc)
     nesting_depth, deepest_block, cyclic = max_nesting_depth(doc)
-    modelspace_count = len(list(doc.modelspace()))
-    paperspace_count = len(list(doc.paperspace()))
+    modelspace_count = len(doc.modelspace())
+    paper_layouts = [{"layout": layout.name, "entity_count": len(layout)}
+                     for layout in doc.layouts if not layout.is_modelspace]
+    paperspace_count = sum(layout["entity_count"] for layout in paper_layouts)
     duplicates = find_duplicates(doc, tolerance)
     duplicate_extra = sum(group["count"] - 1 for group in duplicates)
 
@@ -290,6 +283,7 @@ def check_input_gates(doc, tolerance=1.0):
         "insunits": insunits,
         "unit_name": unit_name,
         "xref_blocks": xref_blocks,
+        "xref_definition_count": len(xref_blocks),
         "xref_inserts": xref_inserts,
         "proxy_entities": proxy_count,
         "max_nesting_depth": nesting_depth,
@@ -297,10 +291,19 @@ def check_input_gates(doc, tolerance=1.0):
         "cyclic_block_reference": cyclic,
         "modelspace_entities": modelspace_count,
         "paperspace_entities": paperspace_count,
+        "paper_layout_count": len(paper_layouts),
+        "paper_layouts": paper_layouts,
         "duplicate_groups": duplicates,
         "duplicate_extra": duplicate_extra,
         "warnings": warnings,
     }
+
+
+def summarize_input_gates(result):
+    return {key: result[key] for key in ("insunits", "unit_name", "xref_inserts",
+            "xref_definition_count", "proxy_entities", "max_nesting_depth", "cyclic_block_reference",
+            "modelspace_entities", "paperspace_entities", "paper_layout_count", "paper_layouts",
+            "duplicate_extra")}
 
 
 def main(argv=None):
@@ -316,12 +319,15 @@ def main(argv=None):
         help="重复判定容差（毫米），默认 1.0",
     )
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    parser.add_argument("--summary", action="store_true", help="JSON 摘要，省略路径与重复明细")
     args = parser.parse_args(argv)
 
     doc = load_dxf(args.dxf)
     result = check_input_gates(doc, tolerance=args.tolerance)
 
     if args.json:
+        if args.summary:
+            result = summarize_input_gates(result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"图纸：{args.dxf}（重复判定容差 {args.tolerance}mm）")

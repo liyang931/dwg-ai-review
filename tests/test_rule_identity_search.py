@@ -30,6 +30,21 @@ class TestRuleIdentitySearch(unittest.TestCase):
     def test_explicit_query_with_extra_text_stays_exact_only(self):
         self.assertTrue(is_identity_query("GB 55037-2022 第7.1.11条 第3款 解释"))
 
+    def test_non_gb_and_bare_standard_misses_do_not_fallback(self):
+        for query in ("JGJ 145-2007 表7.1.7", "GB 12955-2008", "核实 GB 55037-2020",
+                      "查询表7.1.11", "核对 FIRE-999"):
+            self.assertTrue(is_identity_query(query))
+            self.assertEqual(exact_lookup(self.rules, query), [])
+
+    def test_bare_standard_is_edition_scoped(self):
+        self.assertEqual(exact_lookup(self.rules, "ＧＢ 55037–2022"), self.rules[:2])
+
+    def test_multi_standard_row_cannot_attribute_a_clause(self):
+        rows = [{"rule_id": "P-001", "standard": "GB 50235／GB/T 20801（版本未核）",
+                 "clause": "§7.1.11"}]
+        self.assertEqual(exact_lookup(rows, "GB 50235 §7.1.11"), [])
+        self.assertEqual(exact_lookup(rows, "P-001"), rows)
+
     def test_cli_missing_exact(self):
         for query in ("GB 55037-2022 第2.2.5条","GB 55037-2022 第7.1.11条第3款"):
             p=subprocess.run([sys.executable,str(ROOT/"rules"/"retrieve.py"),"--json",query],

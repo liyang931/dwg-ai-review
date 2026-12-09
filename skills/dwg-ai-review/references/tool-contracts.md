@@ -38,3 +38,8 @@ Wall normalization now expands supported nested INSERT references using ezdxf.ma
 inspect_title_blocks returns candidate groups by layout and INSERT instance, explicit labeled text and known ATTRIB tags, source handles, recognized field slots and ambiguity. `inventory_complete` is always false until a separate actual-sheet inventory is established. No unrecognized template is reported as a drawing defect. Same-number differences require snapshot/discipline identity review.
 
 Optional inspect_title_blocks calibration: relative JSON inside authorized root, maximum 1 MiB. Explicit sheet frame geometry and label/value cells; source digest bound. Output is candidate evidence, never an approval or actual sheet inventory. See docs/title-cell-calibration.md.
+## 工程试用工具补充
+
+- `inspect_dxf(drawing, profile?)` 在一次 DXF 读取后同时检查输入门禁和语义。可选配置为项目根目录内的相对 JSON。未知图层和实体类型的频次只用于建立取样清单。
+- `screen_quantities(drawing, profile, boq?)` 接受项目根目录内的相对 DXF、版本哈希绑定 JSON 和标准化 CSV。输出图元句柄、坐标、选中量、不可用原因及同口径差额候选。设计总量与现场完成量保持未知。
+- MCP 返回候选预览及省略数，完整证据使用本地 CLI。没有完整候选或遇到输出上限都不证明无问题。

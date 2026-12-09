@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"benchmarks"/"field_acceptance"))
-from score import score,digest,ARMS,FROZEN_ENGINE
+from score import score,digest,ARMS,FROZEN_ENGINE,TOOL_ARMS
 
 def fixture():
     shared={"model_id":"synthetic-model","input_manifest_sha256":"a"*64,
@@ -95,3 +95,22 @@ class TestFieldAcceptance(unittest.TestCase):
         b["runs"]["D"]["elapsed_seconds"]=121
         with self.assertRaises(ValueError):
             score(b)
+
+    def test_tool_ablation_requires_frozen_hash_and_independent_locators(self):
+        b = fixture()
+        b["protocol"].update(version=2, reference_sha256=digest(b["reference"]))
+        seed = b["runs"]["A"]
+        b["runs"] = {arm: {**copy.deepcopy(seed), "tools": tools} for arm, tools in TOOL_ARMS.items()}
+        with self.assertRaises(ValueError):
+            score(b)
+        with self.assertRaises(ValueError):
+            score(b, FROZEN_ENGINE)
+        for arm, run in b["runs"].items():
+            run["adjudications"]["p1"]["locator_reproduced"] = arm != "A"
+        result = score(b, FROZEN_ENGINE)
+        self.assertEqual(result["arms"]["A"]["evidence_traceable_fraction"], 0)
+        self.assertEqual(result["arms"]["E"]["evidence_traceable_fraction"], 1)
+        self.assertEqual(result["arms"]["C"]["reference_miss_rate"], 0.5)
+        b["reference"].pop()
+        with self.assertRaises(ValueError):
+            score(b, FROZEN_ENGINE)

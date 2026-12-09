@@ -1,5 +1,19 @@
 # Four-arm field acceptance v0.1 (feature freeze)
 
+For the engineering pilot, use protocol version 2. Assign arm A to model
+alone, N to model + shared review instructions + native CAD, E to model +
+the same instructions + custom engine, and C to both tools. Use the same
+common rendering, task, model, tool budgets and metadata across arms.
+Freeze the separate reference list with `score.digest(reference)` and store
+its digest as `protocol.reference_sha256`. Record `locator_reproduced` as an
+independent true/false adjudication per prediction. Supply the engine commit
+from the independent freeze record with `--expected-engine <commit SHA>`.
+See [engineering release gates](../../docs/project-pilot.md).
+
+The historical v1 protocol below remains available for reproducing its
+original experiment. A run with missing reference review is an execution
+check, with no ground-truth metrics.
+
 Frozen engine commit: 9179417b2284a1f715b377164eb7242bb9d0b101.
 This evaluation-only increment does not modify production checkers, Skill or MCP.
 All project materials, answer keys, submissions and results must stay outside

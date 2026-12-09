@@ -18,6 +18,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import ezdxf
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 FIXTURES = None
@@ -89,6 +91,21 @@ class TestInputGates(unittest.TestCase):
         _, data = run_gates_json(FIXTURES / "gates.dxf")
         self.assertEqual(data["modelspace_entities"], 9)
         self.assertEqual(data["paperspace_entities"], 1)
+
+    def test_non_active_paper_layout_is_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawing = Path(tmp) / "layouts.dxf"
+            doc = ezdxf.new()
+            doc.paperspace().add_point((0, 0))
+            detail = doc.layouts.new("Detail")
+            detail.add_point((1, 1))
+            detail.add_point((2, 2))
+            doc.saveas(drawing)
+            code, result = run_gates_json(drawing, "--summary")
+            self.assertEqual(code, 0)
+            self.assertEqual(result["modelspace_entities"], 0)
+            self.assertEqual(result["paperspace_entities"], 3)
+            self.assertIn({"layout": "Detail", "entity_count": 2}, result["paper_layouts"])
 
     def test_duplicates_default_tolerance(self):
         # 默认容差 1mm：3 条同几何直线为 1 组（多余 2），2 个同几何圆为

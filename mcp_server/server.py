@@ -10,9 +10,9 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
 
 
 @mcp.tool(annotations=READ_ONLY)
-def inspect_dxf(drawing: str) -> dict[str, Any]:
-    """Inspect input quality and semantic layer counts for a relative DXF path."""
-    return adapter.inspect(drawing)
+def inspect_dxf(drawing: str, profile: str | None = None) -> dict[str, Any]:
+    """Inspect a relative DXF path with an optional local layer mapping JSON."""
+    return adapter.inspect(drawing, profile)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -52,6 +52,12 @@ def screen_design_relations(package: dict[str, Any]) -> dict[str, Any]:
 def inspect_title_blocks(drawing: str, calibration: str | None = None) -> dict[str, Any]:
     """Extract title candidates; optional relative JSON declares calibrated frame/cell bounds."""
     return adapter.title_blocks(drawing, calibration)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def screen_quantities(drawing: str, profile: str, boq: str | None = None) -> dict[str, Any]:
+    """Measure hash-bound model-space selections and compare scoped BoQ CSV rows."""
+    return adapter.quantity(drawing, profile, boq)
 
 
 if __name__ == "__main__":

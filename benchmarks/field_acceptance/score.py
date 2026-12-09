@@ -15,8 +15,11 @@ import sys
 ARMS = {"A":["model"], "B":["model","skill"],
         "C":["model","skill","native_cad"],
         "D":["model","skill","native_cad","engine"]}
+TOOL_ARMS = {"A": ["model"], "N": ["model", "skill", "native_cad"],
+             "E": ["model", "skill", "engine"], "C": ["model", "skill", "native_cad", "engine"]}
 FROZEN_ENGINE = "9179417b2284a1f715b377164eb7242bb9d0b101"
 SHA = re.compile(r"^[0-9a-f]{64}$")
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 def require(ok,message):
     if not ok:
@@ -47,7 +50,7 @@ def indexed(rows,label):
         out[row["id"]]=row
     return out
 
-def score(bundle):
+def score(bundle, expected_engine=None):
     require(isinstance(bundle,dict),"invalid bundle")
     protocol=bundle.get("protocol")
     require(isinstance(protocol,dict),"missing protocol")
@@ -57,7 +60,21 @@ def score(bundle):
             and hash_string(protocol.get("common_task_sha256"))
             and number(protocol.get("budget_seconds")) and protocol["budget_seconds"]>0,
             "incomplete shared protocol")
-    require(protocol.get("engine_commit")==FROZEN_ENGINE,"engine version differs from freeze")
+    version = protocol.get("version", 1)
+    require(type(version) is int and version in (1, 2), "unsupported protocol version")
+    if version == 2:
+        require(isinstance(expected_engine, str) and COMMIT.fullmatch(expected_engine),
+                "version 2 requires an independently supplied frozen engine commit")
+        require(hash_string(protocol.get("reference_sha256"))
+                and protocol["reference_sha256"] == digest(bundle.get("reference")),
+                "reference hash mismatch")
+        arms = TOOL_ARMS
+        pairs = (("A", "N"), ("A", "E"), ("N", "C"), ("E", "C"))
+    else:
+        expected_engine = FROZEN_ENGINE
+        arms = ARMS
+        pairs = (("A", "B"), ("B", "C"), ("C", "D"))
+    require(protocol.get("engine_commit") == expected_engine, "engine version differs from freeze")
     reference=indexed(bundle.get("reference"),"reference")
     for r in reference.values():
         require(r.get("status") in ("confirmed","unresolved","rejected")
@@ -70,9 +87,9 @@ def score(bundle):
     for r in novel.values():
         require(r.get("status")=="confirmed" and nonempty(r.get("evidence")),"invalid novel adjudication")
     runs=bundle.get("runs")
-    require(isinstance(runs,dict) and set(runs)==set(ARMS),"four arms required")
+    require(isinstance(runs,dict) and set(runs)==set(arms),"four arms required")
     results={}
-    for arm,tools in ARMS.items():
+    for arm,tools in arms.items():
         run=runs[arm]
         require(isinstance(run,dict) and run.get("tools")==tools,"wrong tool set in "+arm)
         require(all(run.get(k)==protocol[k] for k in
@@ -91,6 +108,7 @@ def score(bundle):
         require(isinstance(decisions,dict) and set(decisions)==set(pred),
                 "every prediction must be adjudicated exactly once in "+arm)
         hits=set(); new=set(); false=unknown=duplicate=0
+        traceable = 0
         citations={"correct":0,"incorrect":0,"unresolved":0,"not_cited":0}
         for pid,d in decisions.items():
             require(isinstance(d,dict) and nonempty(d.get("evidence")),"missing adjudication evidence")
@@ -99,6 +117,10 @@ def score(bundle):
             require(rule in citations,"invalid citation adjudication")
             require((rule!="not_cited")==pred[pid]["cited_rule"],"citation status mismatch")
             citations[rule]+=1
+            if version == 2:
+                require(type(d.get("locator_reproduced")) is bool,
+                        "missing independent locator verification")
+                traceable += int(d["locator_reproduced"])
             if status=="reference_match":
                 require(target in confirmed,"reference match must be confirmed")
                 duplicate+=int(target in hits)
@@ -126,6 +148,10 @@ def score(bundle):
             "unique_confirmed_findings":distinct,"duplicate_findings":duplicate,
             "false_findings":false,"unresolved_findings":unknown,
             "reference_recall":ratio(len(hits),len(confirmed)),
+            "reference_miss_rate":ratio(len(confirmed-hits),len(confirmed)),
+            "false_findings_fraction_issued":ratio(false,total),
+            "false_findings_fraction_adjudicated":ratio(false,total-unknown),
+            "evidence_traceable_fraction":ratio(traceable,total) if version == 2 else None,
             "verified_unique_yield":ratio(distinct,total),
             "adjudicated_unique_precision":ratio(distinct,total-unknown),
             "potential_unique_precision_upper_bound":ratio(distinct+unknown,total),
@@ -133,7 +159,7 @@ def score(bundle):
             "citation_correct_fraction_adjudicated":ratio(citations["correct"],citations["correct"]+citations["incorrect"]),
             "elapsed_seconds":run["elapsed_seconds"],"review_minutes":run["review_minutes"]}
     comparisons={}
-    for left,right in (("A","B"),("B","C"),("C","D")):
+    for left,right in pairs:
         a,b=results[left],results[right]
         comparisons[right+"_vs_"+left]={
             "added_reference_hits":sorted(set(b["reference_hit_ids"])-set(a["reference_hit_ids"])),
@@ -155,10 +181,11 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("bundle",type=Path)
     p.add_argument("--output",type=Path)
+    p.add_argument("--expected-engine", help="independently frozen v2 engine commit SHA")
     args=p.parse_args(argv)
     try:
         require(args.bundle.stat().st_size<=20*1024*1024,"bundle too large")
-        result=score(json.loads(args.bundle.read_text(encoding="utf-8")))
+        result=score(json.loads(args.bundle.read_text(encoding="utf-8")), args.expected_engine)
         payload=json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)
         if args.output:
             with args.output.open("x",encoding="utf-8") as fp:
