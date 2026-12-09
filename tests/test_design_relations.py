@@ -87,6 +87,25 @@ class TestRelations(unittest.TestCase):
         p["observations"][1].update(unit="m",value="0.9")
         self.assertEqual(review_package(p)["screening_status"],"UNKNOWN")
 
+    def test_coordinated_envelopes_require_common_registration_and_positive_z_overlap(self):
+        p = package()
+        a = {"drawing_id": "A01", "discipline": "hvac", "object_id": "route:1",
+             "locator": "A01:1", "registration_id": "grid-01",
+             "registration_locator": "A01:grid", "vertical_datum": "0.000",
+             "basis": "occupied_envelope", "bounds_xyz_mm": [0, 0, 0, 500, 500, 500]}
+        b = {**a, "drawing_id": "A02", "discipline": "structure", "object_id": "beam:1",
+             "locator": "A02:2", "registration_locator": "A02:grid",
+             "bounds_xyz_mm": [100, 100, 450, 600, 600, 750]}
+        p["coordination_pairs"] = [{"pair_id": "coordination-1", "envelopes": [a, b]}]
+        findings = review_package(p)["findings"]
+        self.assertEqual(findings[0]["kind"], "cross_discipline_envelope_overlap")
+        self.assertEqual(findings[0]["overlap_xyz_mm"], [400, 400, 50])
+        self.assertEqual(findings[0]["compliance_status"], "UNKNOWN")
+        b["bounds_xyz_mm"][2] = 500
+        self.assertEqual(review_package(p)["findings"], [])
+        del b["vertical_datum"]
+        self.assertEqual(review_package(p)["screening_status"], "UNKNOWN")
+
     def test_duplicate_drawing_identity_rejected(self):
         p=package()
         p["drawings"].append(copy.deepcopy(p["drawings"][0]))

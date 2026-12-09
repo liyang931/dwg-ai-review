@@ -1,0 +1,88 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+import ezdxf
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from component_views import inspect_components
+from quantity_review import review
+
+
+def text(model, value, point):
+    return model.add_text(value, dxfattribs={"insert": point, "height": 10})
+
+
+def add_view(model, name, x):
+    model.add_lwpolyline([(x, 0), (x + 800, 0), (x + 800, 500), (x, 500)], close=True)
+    text(model, name, (x + 200, 400))
+
+
+def model_with_legend():
+    doc = ezdxf.new(units=4)
+    model = doc.modelspace()
+    for name, shift, scale in (("A-18", 0, 1), ("X-91", 21, 2)):
+        block = doc.blocks.new(name)
+        block.add_lwpolyline([(shift, shift), (shift + 10 * scale, shift),
+                              (shift + 10 * scale, shift + 10 * scale),
+                              (shift, shift + 10 * scale)], close=True)
+        block.add_line((shift, shift), (shift + 10 * scale, shift + 10 * scale))
+    add_view(model, "图例", 0)
+    add_view(model, "送风平面图", 1000)
+    add_view(model, "剖面图", 2000)
+    model.add_blockref("A-18", (220, 150))
+    text(model, "FFU", (245, 150))
+    for x in (1300, 2300):
+        row = model.add_blockref("X-91", (x, 150))
+        row.add_attrib("equipment_id", "FFU-15", (x, 150))
+    return doc
+
+
+class ComponentViewsTests(unittest.TestCase):
+    def test_geometry_propagates_across_names_and_reference_is_not_counted(self):
+        doc = model_with_legend()
+        model = doc.modelspace()
+        model.add_blockref("A-18", (4000, 150))
+        line = model.add_line((1100, 200), (1250, 200))
+        label = text(model, "风管中心线", (1150, 203))
+        report = inspect_components(doc, include_details=True)
+        self.assertEqual(report["geometry_supported_count"], 3)
+        self.assertEqual(report["cross_view_link_count"], 1)
+        row = next(row for row in report["observations"] if row["kind"] == "duct")
+        self.assertEqual(row["measurement_labels"][0]["handle"], label.dxf.handle)
+        self.assertEqual(row["representation"]["handle"], line.dxf.handle)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "drawing.dxf"
+            doc.saveas(path)
+            measured = {row["kind"]: row for row in review(path, None, {})["view_measurements"]}
+        self.assertEqual(measured["fan_filter_unit"]["selected_view_quantity"], 1)
+        self.assertEqual(len(measured["fan_filter_unit"]["evidence"][0]["other_view_reference_candidates"]), 1)
+        self.assertIsNone(measured["fan_filter_unit"]["design_total"])
+        self.assertEqual(measured["duct"]["selected_view_quantity"], 0.15)
+
+    def test_duplicate_and_unit_gate_do_not_return_totals(self):
+        doc = model_with_legend()
+        doc.modelspace().add_blockref("A-18", (1300, 150))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "drawing.dxf"
+            doc.saveas(path)
+            view = review(path, None, {})["view_measurements"][0]
+            self.assertIsNone(view["selected_view_quantity"])
+            self.assertEqual(len(view["duplicate_groups"]), 1)
+            doc.units = 0
+            doc.saveas(path)
+            result = review(path, None, {})
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertIsNone(result["view_measurements"][0]["selected_view_quantity"])
+
+    def test_conflicting_legend_and_multiple_captions_remain_unresolved(self):
+        doc = model_with_legend()
+        model = doc.modelspace()
+        model.add_blockref("A-18", (220, 100))
+        text(model, "蝶阀", (245, 100))
+        text(model, "系统图", (1220, 390))
+        report = inspect_components(doc)
+        self.assertEqual(report["views_count"], 2)
+        self.assertEqual(report["geometry_supported_count"], 0)
+        self.assertGreater(report["unresolved_counts"]["conflicting_symbol_evidence"], 0)

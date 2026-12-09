@@ -8,11 +8,13 @@ import argparse
 import json
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 from pathlib import Path
 import sys
 
 MAX_RECORDS = 500
 MAX_TEXT = 512
+DISCIPLINES = {"architecture", "structure", "hvac", "plumbing", "electrical", "fire"}
 
 
 def text(value):
@@ -48,6 +50,46 @@ def value_of(row):
         raise ValueError("invalid decimal observation") from exc
     require(value.is_finite(), "non-finite observation")
     return value
+
+
+def review_coordination(package, drawings, emit):
+    """Screen declared, registered 3D envelopes using a shared mm datum."""
+    if "coordination_pairs" not in package:
+        return 0
+    pairs = records(package, "coordination_pairs")
+    for pair in pairs:
+        fields(pair, ("pair_id",))
+        sides = pair.get("envelopes")
+        require(isinstance(sides, list) and len(sides) == 2
+                and all(isinstance(row, dict) for row in sides), "expected two envelopes")
+        for row in sides:
+            fields(row, ("drawing_id", "object_id", "discipline", "locator"))
+            require(row["drawing_id"] in drawings and row["discipline"] in DISCIPLINES,
+                    "unknown drawing or discipline")
+        a, b = sides
+        require(a["drawing_id"] != b["drawing_id"] and a["discipline"] != b["discipline"],
+                "expected distinct drawings and disciplines")
+        bounds = [row.get("bounds_xyz_mm") for row in sides]
+        missing_basis = (
+            any(not text(row.get(key)) for row in sides
+                for key in ("registration_id", "registration_locator", "vertical_datum"))
+            or a.get("registration_id") != b.get("registration_id")
+            or a.get("vertical_datum") != b.get("vertical_datum")
+            or any(row.get("basis") != "occupied_envelope" for row in sides))
+        if missing_basis or any(value is None for value in bounds):
+            emit("coordination_geometry_unresolved", "UNKNOWN", sides, pair_id=pair["pair_id"])
+            continue
+        for value in bounds:
+            require(isinstance(value, list) and len(value) == 6
+                    and all(type(n) in (int, float) and -1e12 <= n <= 1e12 and isfinite(n) for n in value)
+                    and all(value[i] < value[i + 3] for i in range(3)),
+                    "invalid bounds_xyz_mm")
+        ab, bb = bounds
+        overlap = [min(ab[i+3], bb[i+3]) - max(ab[i], bb[i]) for i in range(3)]
+        if all(n > 0 for n in overlap):
+            emit("cross_discipline_envelope_overlap", "FLAG", sides, pair_id=pair["pair_id"],
+                 overlap_xyz_mm=overlap, requires_geometry_and_intent_review=True)
+    return len(pairs)
 
 
 def review_package(package):
@@ -124,6 +166,7 @@ def review_package(package):
             emit("cross_drawing_value_difference", "FLAG", evidence,
                  object_id=object_id, attribute=attribute, basis=basis)
 
+    checks += review_coordination(package, drawings, emit)
     state = ("FLAG" if any(f["screening_status"]=="FLAG" for f in findings)
              else "UNKNOWN" if not complete or not checks or findings
              else "NO_FLAG")
@@ -131,7 +174,7 @@ def review_package(package):
             "compliance_status":"UNKNOWN", "declared_inventory_complete":complete,
             "checks_executed":checks, "finding_count":len(findings),
             "findings":findings,
-            "scope":"declared inventory, explicit references and comparable observations only"}
+            "scope":"declared inventory, explicit references, comparable observations and registered envelopes only"}
 
 
 def main(argv=None):

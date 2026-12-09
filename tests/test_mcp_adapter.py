@@ -69,6 +69,16 @@ class TestAdapter(unittest.TestCase):
         with patch("adapter.subprocess.run",return_value=subprocess.CompletedProcess([],0,b"not json",b"")):
             self.assertEqual(adapter.run_json("checker",[]),(None,0,"no_structured_result"))
 
+    def test_checker_uses_utf8_despite_inherited_stdout_encoding(self):
+        script = self.root / "unicode.py"
+        script.write_text('import json\nprint(json.dumps({"name": "图纸"}, ensure_ascii=False))\n',
+                          encoding="utf-8")
+        with patch.dict(os.environ, {"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}):
+            self.assertEqual(adapter.run_json(script, []), ({"name": "图纸"}, 0, None))
+        result = subprocess.CompletedProcess([], 0, '{"name":"图纸"}'.encode("utf-8-sig"), b"")
+        with patch("adapter.subprocess.run", return_value=result):
+            self.assertEqual(adapter.run_json(script, []), ({"name": "图纸"}, 0, None))
+
     def test_undecodable_cad_annotation_diagnostic(self):
         result = subprocess.CompletedProcess([], 0, b'{"text":"\\udcd0"}', b"")
         with patch("adapter.subprocess.run", return_value=result):

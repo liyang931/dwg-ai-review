@@ -41,6 +41,7 @@ from check_input_gates import check_input_gates, summarize_input_gates
 from check_layers import load_config as load_layer_config
 from dwg_common import load_dxf
 from engineering_graph import inspect_engineering
+from component_views import inspect_components
 from semantic import (
     UNKNOWN,
     load_roles_config,
@@ -138,6 +139,7 @@ def main(argv=None):
 
     if args.json:
         result["engineering_graph"] = inspect_engineering(doc, args.engineering_details)
+        result["component_views"] = inspect_components(doc, args.engineering_details)
         if args.with_input_quality:
             result = {"input_quality": summarize_input_gates(check_input_gates(doc)),
                       "semantics": {key: value for key, value in result.items()

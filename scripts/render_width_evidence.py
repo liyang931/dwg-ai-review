@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -112,7 +113,8 @@ def build(drawing, threshold, kind, index, wall_layer):
     before=sha256_file(drawing)
     p=subprocess.run([sys.executable,str(HERE/"check_clear_width.py"),str(drawing),
                       f"--min-width={threshold}",f"--wall-layer={wall_layer}","--json"],
-                     capture_output=True,encoding="utf-8",timeout=45)
+                     capture_output=True,encoding="utf-8",timeout=45,
+                     env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     if p.returncode not in (0,1) or before!=sha256_file(drawing):
         raise ValueError("checker unavailable or input changed")
     data=json.loads(p.stdout)

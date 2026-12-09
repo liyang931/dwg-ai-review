@@ -45,3 +45,5 @@ description: Assist with evidence-based review of DXF construction drawings and 
 构件识别、图签网格和图面表示量见 docs/engineering-discovery.md。通过 inspect_dxf 的 engineering_graph 查看语义角色、尺寸差异和唯一近邻关系候选。screen_quantities 可省略 profile 以生成图面表示候选，或用绑定 SHA-256 的 selector 按范围、精确图层和块名筛查。检查同一构件的跨视图重复和清单口径。
 
 新会话的 MCP 由绝对路径启动参数 --project-root 固定本地读取范围。inspect_dxf 找不到工程输入时，先读 input_diagnostic，再核实启动参数和相对路径。重新读取配置使用新的客户端进程。详见 docs/mcp-integration.md。
+
+第三阶段工程试用见 docs/view-component-pilot.md。inspect_dxf 的 component_views 记录图例几何、视图边界、候选构件与显式实例编号。screen_quantities 的 view_measurements 按候选平面视图筛查；单视图候选量仍需复核图号、楼层、范围、重复和计量口径，禁止作为设计总量或现场量。项目清单对照继续使用按图纸哈希绑定的核定范围。

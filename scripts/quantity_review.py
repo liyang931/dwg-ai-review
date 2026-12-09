@@ -9,10 +9,12 @@ import math
 from pathlib import Path
 
 import ezdxf
+from ezdxf import bbox
 from shapely.geometry import Polygon, box
 from ezdxf.xclip import XClip
 
 from convert_dwg import file_sha256
+from component_views import COUNT_ROLES, inspect_components
 from dwg_common import geometry_input_reasons
 from engineering_graph import classify, normalized, shape
 
@@ -172,6 +174,63 @@ def select_rule(model, group):
     return handles, unresolved
 
 
+def view_measurements(doc, component_review, gates):
+    """Keep candidate measurements within one bounded model-space plan."""
+    grouped = defaultdict(list)
+    views = {view["view_id"]: view for view in component_review.get("views", [])}
+    related = defaultdict(list)
+    for link in component_review.get("cross_view_links", []):
+        plan = next(row for row in link["evidence"] if row["view_kind"] == "plan")
+        related[plan["representation"]["handle"]].extend(
+            row["representation"]["handle"] for row in link["evidence"] if row["view_kind"] != "plan")
+    for row in component_review.get("observations", []):
+        basis = "insert_count" if row["kind"] in COUNT_ROLES else row.get("measurement_basis")
+        if row["view_kind"] == "plan" and basis:
+            grouped[(row["view_id"], row["kind"], basis)].append(row)
+    results = []
+    for (view_id, kind, basis), rows in sorted(grouped.items()):
+        evidence, rejected, possible_duplicates = [], [], defaultdict(set)
+        attribute_ids = defaultdict(set)
+        for row in rows if not gates else []:
+            handle = row["representation"]["handle"]
+            try:
+                entity = doc.entitydb[handle]
+                value, keys, point = measure(entity, basis)
+                if basis == "insert_count":
+                    # Count only symbols whose geometry is wholly inside the
+                    # candidate view, including transformed block geometry.
+                    extent = bbox.extents([entity])
+                    if (not extent.has_data
+                            or not all(math.isfinite(n) for p in (extent.extmin, extent.extmax) for n in p)
+                            or not box(*views[view_id]["bounds_xy"]).covers(box(
+                                extent.extmin.x, extent.extmin.y, extent.extmax.x, extent.extmax.y))):
+                        raise ValueError("insert_extent_unresolved_or_outside_view")
+                evidence.append({**row, "quantity": value, "point_mm": point,
+                                 "other_view_reference_candidates": related[handle]})
+                # Identical insert coordinates using renamed blocks are still unresolved.
+                if basis == "insert_count":
+                    keys = point
+                for key in keys if basis == "centerline" else (keys,):
+                    possible_duplicates[key].add(handle)
+                if row.get("instance_tag"):
+                    attribute_ids[row["instance_tag"]].add(handle)
+            except (KeyError, ValueError) as exc:
+                rejected.append({"handle": handle, "reason": str(exc)})
+        duplicates = sorted({tuple(sorted(handles))
+                             for handles in (*possible_duplicates.values(), *attribute_ids.values())
+                             if len(handles) > 1})
+        total = (math.fsum(row["quantity"] for row in evidence)
+                 if evidence and not rejected and not duplicates else None)
+        unit = "台" if kind == "fan_filter_unit" else UNITS[basis]
+        results.append({"view": views[view_id], "kind": kind, "basis": basis, "unit": unit,
+                        "representation_candidate_count": len(rows),
+                        "selected_view_quantity": total, "design_total": None,
+                        "site_actual_quantity": None, "duplicate_groups": duplicates,
+                        "comparison": {"status": "UNKNOWN", "reason": "automatic_scope_not_verified"},
+                        "evidence": evidence, "rejected": rejected})
+    return results
+
+
 def review(drawing, profile, rows):
     result = {"status": "UNKNOWN", "compliance_status": "UNKNOWN",
               "drawing_sha256": file_sha256(drawing)}
@@ -182,9 +241,19 @@ def review(drawing, profile, rows):
     if file_sha256(drawing) != result["drawing_sha256"]:
         return {**result, "reason": "drawing_changed_during_read"}
     model_space = doc.modelspace()
+    gates = geometry_input_reasons(doc)
+    if automatic:
+        component_review = inspect_components(doc, include_details=True)
+        result["view_measurements"] = view_measurements(doc, component_review, gates)
+        result["component_scope"] = {
+            key: value for key, value in component_review.items()
+            if key not in {"observations", "views", "cross_view_links"}}
     groups = discover_insert_groups(model_space) if automatic else profile.get("groups")
     if automatic and not groups:
-        return {**result, "reason": "no_supported_component_candidates", "groups": []}
+        state = "CANDIDATES_ONLY" if result["view_measurements"] and not gates else "UNKNOWN"
+        return {**result, "status": state, "geometry_gate_reasons": gates,
+                "reason": "no_legacy_insert_groups" if result["view_measurements"]
+                          else "no_supported_component_candidates", "groups": []}
     if not isinstance(groups, list) or not groups:
         raise ValueError("profile_requires_groups")
     by_id = {}
@@ -208,7 +277,6 @@ def review(drawing, profile, rows):
         handles.update(chosen)
         by_id[key] = (group, chosen, unresolved, rule_selected)
 
-    gates = geometry_input_reasons(doc)
     model = {entity.dxf.handle: entity for entity in model_space
              if entity.dxf.handle in handles}
     measured = []
@@ -270,10 +338,15 @@ def main():
         result = {"status": "UNKNOWN", "compliance_status": "UNKNOWN",
                   "reason": "drawing_profile_or_boq_rejected", "diagnostic": str(exc)}
     if args.summary:
-        for group in result.get("groups", []):
+        for collection in ("groups", "view_measurements"):
+            entries = result.get(collection, [])
+            result[f"{collection}_count"] = len(entries)
+            result[collection] = entries[:30]
+        for group in [*result["groups"], *result["view_measurements"]]:
             for key in ("evidence", "rejected", "duplicate_groups", "candidate_handles"):
-                group[f"{key}_count"] = len(group[key])
-                group[key] = group[key][:8]
+                if key in group:
+                    group[f"{key}_count"] = len(group[key])
+                    group[key] = group[key][:8]
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     return 2 if result["status"] == "UNKNOWN" else 0
 

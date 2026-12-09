@@ -22,7 +22,8 @@ MAX_ITEMS = 8
 PREVIEW_FIELDS = {"candidates", "doors", "corridors", "rooms", "findings", "frames", "groups",
                   "issues", "unknown_layers", "noncompliant_layers", "unknown_signatures",
                   "rejected", "duplicate_groups", "unmapped_boq_items", "paper_layouts",
-                  "directory_rows", "directory_links"}
+                  "directory_rows", "directory_links", "view_measurements", "observations",
+                  "views", "cross_view_links", "other_view_reference_candidates"}
 CHECKERS = {"check_input_gates.py", "check_semantics.py",
             "check_clear_width.py", "check_egress_distance.py", "check_title_block.py"}
 _LAUNCH_PROJECT_ROOT = None
@@ -103,13 +104,13 @@ def run_json(script, args):
         proc = subprocess.run(
             [sys.executable, str(script), *args], cwd=ROOT,
             stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False,
-            env={**os.environ, "PYTHONUTF8": "1"})
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
         if len(proc.stdout) > MAX_RESULT_BYTES:
             return None, proc.returncode, "output_limit"
         if proc.returncode not in (0, 1, 2):
             return None, proc.returncode, "checker_failed"
         try:
-            data = json.loads(proc.stdout.decode("utf-8"))
+            data = json.loads(proc.stdout.decode("utf-8-sig"))
             # A decoder can emit unpaired surrogate escapes from source CAD
             # bytes. JSON accepts them in escape form; MCP clients may not.
             json.dumps(data, ensure_ascii=False).encode("utf-8")
