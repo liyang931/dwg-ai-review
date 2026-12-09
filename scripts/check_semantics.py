@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_input_gates import check_input_gates, summarize_input_gates
 from check_layers import load_config as load_layer_config
 from dwg_common import load_dxf
+from engineering_graph import inspect_engineering
 from semantic import (
     UNKNOWN,
     load_roles_config,
@@ -122,6 +123,8 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
     parser.add_argument("--with-input-quality", action="store_true",
                         help="JSON 同时输出输入门禁；共用一次 DXF 解析")
+    parser.add_argument("--engineering-details", action="store_true",
+                        help="JSON 包含每个顶层图元及完整关联候选，适用于本地复核")
     args = parser.parse_args(argv)
     if args.with_input_quality and not args.json:
         parser.error("--with-input-quality requires --json")
@@ -134,6 +137,7 @@ def main(argv=None):
     )
 
     if args.json:
+        result["engineering_graph"] = inspect_engineering(doc, args.engineering_details)
         if args.with_input_quality:
             result = {"input_quality": summarize_input_gates(check_input_gates(doc)),
                       "semantics": {key: value for key, value in result.items()

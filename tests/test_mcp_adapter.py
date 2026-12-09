@@ -156,8 +156,8 @@ class TestMCPProtocol(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture(Path(tmp))
             params = StdioServerParameters(command=sys.executable,
-                args=[str(ROOT/"mcp_server"/"server.py")],
-                env={"DWG_REVIEW_ROOT":tmp})
+                args=[str(ROOT/"mcp_server"/"server.py"), "--project-root", tmp],
+                env={"DWG_REVIEW_ROOT": str(Path(tmp) / "invalid-inherited-root")})
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()

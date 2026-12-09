@@ -1,4 +1,6 @@
 """Local stdio MCP server; optional dependency in requirements.txt."""
+import argparse
+from pathlib import Path
 from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -55,10 +57,19 @@ def inspect_title_blocks(drawing: str, calibration: str | None = None) -> dict[s
 
 
 @mcp.tool(annotations=READ_ONLY)
-def screen_quantities(drawing: str, profile: str, boq: str | None = None) -> dict[str, Any]:
-    """Measure hash-bound model-space selections and compare scoped BoQ CSV rows."""
+def screen_quantities(drawing: str, profile: str | None = None,
+                      boq: str | None = None) -> dict[str, Any]:
+    """Discover component representations or measure explicit scoped profile selections."""
     return adapter.quantity(drawing, profile, boq)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project-root", type=Path)
+    args = parser.parse_args()
+    if args.project_root is not None:
+        try:
+            adapter.configure_project_root(args.project_root)
+        except adapter.ProjectInputError as exc:
+            parser.error(str(exc))
     mcp.run(transport="stdio")

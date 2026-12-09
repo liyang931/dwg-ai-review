@@ -12,8 +12,10 @@ From the checkout, install Python 3.11+ dependencies:
 python -m pip install -r scripts/requirements.txt -r mcp_server/requirements.txt
 ```
 
-Set DWG_REVIEW_ROOT to a dedicated local project data directory. Only relative
-DXF paths under that root are accepted. Do not use your home directory, a whole
+Pass `--project-root` with the absolute path to a dedicated local project data
+directory. The launch argument takes precedence over `DWG_REVIEW_ROOT`, which
+remains available to older clients. Only relative DXF paths under that root are
+accepted. Do not use your home directory, a whole
 drive, or a directory with unrelated secrets. Example MCP client configuration
 (adapt absolute paths and syntax to your client):
 
@@ -22,8 +24,8 @@ drive, or a directory with unrelated secrets. Example MCP client configuration
   "mcpServers": {
     "dwg-ai-review": {
       "command": "/absolute/path/to/python",
-      "args": ["/absolute/path/to/dwg-ai-review/mcp_server/server.py"],
-      "env": {"DWG_REVIEW_ROOT": "/absolute/path/to/approved-drawings"}
+      "args": ["/absolute/path/to/dwg-ai-review/mcp_server/server.py",
+               "--project-root", "/absolute/path/to/approved-drawings"]
     }
   }
 }
@@ -33,6 +35,11 @@ For a stdio launch, the client starts server.py as a subprocess. No remote HTTP
 server, credentials or network service is needed. On Windows use your virtual
 environment's Scripts/python.exe and absolute paths. The SDK 1.x maintenance line
 is explicitly bounded below 2; v2 migration is a future compatibility task.
+If `inspect_dxf` returns `drawing_unavailable_or_outside_project`, inspect its
+`input_diagnostic` field. It identifies an unset, inaccessible or unavailable
+project root, or a missing, inaccessible or invalid drawing path. Its values
+do not disclose absolute paths. Restart the client process after changing the
+launch arguments to test another session.
 
 ## Tools
 
@@ -66,4 +73,4 @@ Windows integration regression: all checker subprocesses receive stdin=DEVNULL, 
 
 Seventh read-only tool: inspect_title_blocks. Supported candidate groups include paper/model-space text and nested title-block attributes. Incomplete templates remain UNKNOWN; no authoritative sheet coverage or approval.
 
-inspect_title_blocks optionally accepts a relative calibration JSON path under the same permitted data root. No new network service, filesystem write or approval capability. See docs/title-cell-calibration.md.
+inspect_title_blocks optionally accepts a relative calibration JSON path under the same permitted data root. Automatic title review also recognizes closed grid cells in supported frame blocks. See docs/title-cell-calibration.md and docs/engineering-discovery.md.

@@ -7,6 +7,8 @@ missing labels from nearby arbitrary text.
 import re
 import unicodedata
 from ezdxf.xclip import XClip
+from shapely.errors import GEOSException
+from title_grid import extract_directory_rows, extract_grid_titles
 
 FIELDS=("图名","图号","比例")
 ALIASES={
@@ -23,7 +25,7 @@ def normalize(text):
     return unicodedata.normalize("NFKC",str(text)).strip()
 
 def tag_key(text):
-    return re.sub(r"[\s_-]+","",normalize(text)).casefold()
+    return re.sub(r"[\s_.-]+","",normalize(text)).casefold()
 
 TAGS={tag_key(a):k for k,aliases in ALIASES.items() for a in aliases}
 LABELS=sorted((a for aliases in ALIASES.values() for a in aliases),key=len,reverse=True)
@@ -63,6 +65,12 @@ def text_values(entity):
         match=LABEL_RE.fullmatch(line.strip())
         if match:
             yield TAGS[tag_key(match[1])],match[2],"explicit_label"
+
+def grid_label(raw):
+    key = tag_key(raw.rstrip(":："))
+    # In bilingual frame templates, sheet sequence is distinct from drawing ID.
+    return "sheet_sequence" if key in {"sheetno", "sheetnumber", "张号"} else TAGS.get(key)
+
 
 def extract_inventory(doc):
     candidates=[]
@@ -130,11 +138,22 @@ def extract_inventory(doc):
             group(layout,[],layout.name,(),())
     except (ValueError,RecursionError) as exc:
         note(str(exc))
+    existing = {(candidate["layout"], tuple(item["insert_handle"] for item in candidate["insert_path"]))
+                for candidate in candidates if candidate["status"] == "CANDIDATE_COMPLETE"}
+    try:
+        grid = extract_grid_titles(doc, FIELDS, grid_label, parse_value)
+        directory = extract_directory_rows(doc, tag_key, parse_value)
+    except GEOSException:
+        note("title grid geometry could not be resolved")
+        grid, directory = [], []
+    candidates.extend(candidate for candidate in grid if (candidate["layout"], tuple(
+        item["insert_handle"] for item in candidate["insert_path"])) not in existing)
     complete=sum(c["status"]=="CANDIDATE_COMPLETE" for c in candidates)
     if not complete:
         note("no complete title candidate; not proof of missing drawing fields")
     return {"candidates":candidates,"candidate_count":len(candidates),
             "complete_candidate_count":complete,"recognized_fields":sum(c["recognized_fields"] for c in candidates),
             "candidate_field_slots":len(candidates)*len(FIELDS),
+            "directory_rows": directory, "directory_row_count": len(directory),
             "inventory_complete":False,"coverage_basis":"recognized candidates only; actual sheet count unknown",
             "reasons":reasons}

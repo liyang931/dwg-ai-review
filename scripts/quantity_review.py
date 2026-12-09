@@ -1,4 +1,4 @@
-"""Measure explicitly selected model-space entities and compare scoped BoQ rows."""
+"""Recognize and measure supported model-space representations and scoped BoQ rows."""
 
 import argparse
 from collections import defaultdict
@@ -9,10 +9,12 @@ import math
 from pathlib import Path
 
 import ezdxf
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
+from ezdxf.xclip import XClip
 
 from convert_dwg import file_sha256
 from dwg_common import geometry_input_reasons
+from engineering_graph import classify, normalized, shape
 
 UNITS = {"centerline": "m", "gross_outline": "m²", "insert_count": "个"}
 UNIT_ALIASES = {"m": "m", "米": "m", "mm": "m", "毫米": "m",
@@ -20,7 +22,10 @@ UNIT_ALIASES = {"m": "m", "米": "m", "mm": "m", "毫米": "m",
                 "mm2": "m²", "mm²": "m²", "个": "个", "台": "台", "套": "套", "樘": "樘", "只": "只"}
 SCALES = {"mm": Decimal("0.001"), "毫米": Decimal("0.001"),
           "mm2": Decimal("0.000001"), "mm²": Decimal("0.000001")}
-KINDS = {"duct", "pipe", "cable", "partition", "ceiling", "valve", "equipment"}
+KINDS = {"duct", "pipe", "cable", "partition", "ceiling", "valve", "equipment",
+         "steel_column", "opening", "fan_filter_unit", "sprinkler"}
+BASIS_TYPES = {"centerline": {"LINE", "LWPOLYLINE"}, "gross_outline": {"LWPOLYLINE"},
+               "insert_count": {"INSERT"}}
 
 
 def measure(entity, basis):
@@ -29,7 +34,9 @@ def measure(entity, basis):
     if basis == "insert_count":
         if kind != "INSERT" or entity.mcount != 1 or entity.dxf.name.startswith("*"):
             raise ValueError("unsupported_insert_or_array")
-        point = tuple(entity.dxf.insert)
+        if entity.block() is None or XClip(entity).has_clipping_path:
+            raise ValueError("unresolved_or_clipped_insert")
+        point = tuple(entity.ocs().to_wcs(entity.dxf.insert))
         if not all(math.isfinite(coordinate) for coordinate in point):
             raise ValueError("nonfinite_geometry")
         return 1, (entity.dxf.name.casefold(), point), point
@@ -105,46 +112,114 @@ def compare(group, rows, candidate, unit, complete):
     return {**result, "status": "CANDIDATE_COMPARISON", "drawing_minus_boq": str(delta)}
 
 
+def discover_insert_groups(model):
+    groups = {}
+    for entity in model.query("INSERT"):
+        name = normalized(entity.dxf.name)
+        layer = normalized(entity.dxf.layer)
+        role, _ = classify(entity)
+        if role not in {"steel_column", "opening", "sprinkler", "fan_filter_unit", "valve"}:
+            continue
+        if entity.block() is None or not entity.dxf.handle:
+            continue
+        kind = role
+        family = (kind, layer.casefold(), name.casefold())
+        if family not in groups:
+            groups[family] = {"item_id": "/".join(family), "kind": kind,
+                              "scope": "all model-space representations",
+                              "basis": "insert_count", "handles": [],
+                              "count_unit": "台" if kind == "fan_filter_unit" else "个",
+                              "recognizer": {"layer": layer, "block_name": name}}
+        groups[family]["handles"].append(entity.dxf.handle)
+    return [groups[key] for key in sorted(groups)]
+
+
+def select_rule(model, group):
+    selector = group.get("selector")
+    if not isinstance(selector, dict) or set(selector) - {"layers", "block_names", "bounds_xy"}:
+        raise ValueError("invalid_selection_rule")
+    layers = selector.get("layers")
+    blocks = selector.get("block_names")
+    bounds = selector.get("bounds_xy")
+    if (not isinstance(layers, list) or not layers or len(layers) > 100
+            or not all(isinstance(value, str) and value.strip() for value in layers)
+            or not isinstance(bounds, list) or len(bounds) != 4
+            or not all(type(value) in (int, float) and math.isfinite(value) for value in bounds)
+            or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+        raise ValueError("rule_requires_exact_layers_and_model_space_bounds")
+    if blocks is not None and (group["basis"] != "insert_count" or not isinstance(blocks, list)
+            or not blocks or not all(isinstance(block, str) and block.strip() for block in blocks)):
+        raise ValueError("invalid_exact_block_names")
+    layers = {normalized(value).casefold() for value in layers}
+    blocks = {normalized(value).casefold() for value in blocks} if blocks else set()
+    region = box(*bounds)
+    handles = []
+    unresolved = []
+    for entity in model:
+        kind = entity.dxftype()
+        if kind not in BASIS_TYPES[group["basis"]] or normalized(entity.dxf.layer).casefold() not in layers:
+            continue
+        if blocks and normalized(entity.dxf.name).casefold() not in blocks:
+            continue
+        geometry = shape(entity)
+        if geometry is None:
+            # Unsupported outline may enter the scope. Preserve uncertainty.
+            unresolved.append({"handle": entity.dxf.handle, "reason": "selector_geometry_unresolved"})
+        elif region.covers(geometry):
+            handles.append(entity.dxf.handle)
+        elif region.intersects(geometry):
+            unresolved.append({"handle": entity.dxf.handle, "reason": "representation_crosses_scope_boundary"})
+    return handles, unresolved
+
+
 def review(drawing, profile, rows):
     result = {"status": "UNKNOWN", "compliance_status": "UNKNOWN",
               "drawing_sha256": file_sha256(drawing)}
-    if result["drawing_sha256"] != profile.get("drawing_sha256"):
+    if profile is not None and result["drawing_sha256"] != profile.get("drawing_sha256"):
         return {**result, "reason": "profile_drawing_hash_mismatch"}
-    groups = profile.get("groups")
+    automatic = profile is None
+    doc = ezdxf.readfile(drawing)
+    if file_sha256(drawing) != result["drawing_sha256"]:
+        return {**result, "reason": "drawing_changed_during_read"}
+    model_space = doc.modelspace()
+    groups = discover_insert_groups(model_space) if automatic else profile.get("groups")
+    if automatic and not groups:
+        return {**result, "reason": "no_supported_component_candidates", "groups": []}
     if not isinstance(groups, list) or not groups:
         raise ValueError("profile_requires_groups")
     by_id = {}
     handles = set()
     for group in groups:
         key = group["item_id"]
-        chosen = group["handles"]
         if (not isinstance(key, str) or not key or key in by_id
                 or group.get("basis") not in UNITS or group.get("kind") not in KINDS
                 or not isinstance(group.get("scope"), str) or not group["scope"]
-                or not isinstance(chosen, list) or not chosen
+                or ("handles" in group) == ("selector" in group)):
+            raise ValueError("invalid_profile_group")
+        rule_selected = "selector" in group
+        chosen, unresolved = (select_rule(model_space, group) if rule_selected
+                              else (group["handles"], []))
+        if (not isinstance(chosen, list) or (not chosen and not rule_selected)
                 or not all(isinstance(handle, str) and handle for handle in chosen)):
             raise ValueError("invalid_profile_group")
         chosen = [handle.upper() for handle in chosen]
         if len(set(chosen)) != len(chosen) or handles.intersection(chosen):
             raise ValueError("handle_selected_multiple_times")
         handles.update(chosen)
-        by_id[key] = (group, chosen)
+        by_id[key] = (group, chosen, unresolved, rule_selected)
 
-    doc = ezdxf.readfile(drawing)
     gates = geometry_input_reasons(doc)
-    if file_sha256(drawing) != result["drawing_sha256"]:
-        return {**result, "reason": "drawing_changed_during_read"}
-    model = {entity.dxf.handle: entity for entity in doc.modelspace()
+    model = {entity.dxf.handle: entity for entity in model_space
              if entity.dxf.handle in handles}
     measured = []
-    for item_id, (group, chosen) in by_id.items():
+    for item_id, (group, chosen, unresolved, rule_selected) in by_id.items():
         basis = group["basis"]
         unit = UNITS[basis]
         if basis == "insert_count":
             unit = group.get("count_unit", "个")
             if unit not in {"个", "台", "套", "樘", "只"}:
                 raise ValueError("invalid_count_unit")
-        evidence, rejected = [], []
+        evidence, rejected = [], list(unresolved)
         keys = defaultdict(set)
         for handle in chosen if not gates else []:
             try:
@@ -162,10 +237,16 @@ def review(drawing, profile, rows):
                 rejected.append({"handle": handle, "reason": str(exc)})
         duplicates = sorted({tuple(sorted(members)) for members in keys.values() if len(members) > 1})
         total = math.fsum(item["quantity"] for item in evidence) if evidence else None
-        comparison = compare(group, rows.get(item_id, []), total, unit,
-                             bool(evidence) and not rejected and not duplicates and not gates)
+        comparison = ({"status": "UNKNOWN", "reason": "automatic_scope_not_verified"}
+                      if automatic else compare(group, rows.get(item_id, []), total, unit,
+                          bool(evidence) and not rejected and not duplicates and not gates))
         measured.append({"item_id": item_id, "scope": group["scope"], "basis": basis,
                          "kind": group["kind"], "unit": unit, "selected_quantity": total,
+                         "selection_method": ("catalog" if automatic else
+                                              "scoped_rule" if rule_selected else "explicit_handles"),
+                         "representation_candidate_count": len(chosen),
+                         "recognizer": group.get("recognizer") or group.get("selector"),
+                         "candidate_handles": chosen,
                          "design_total": None, "site_actual_quantity": None,
                          "duplicate_groups": duplicates, "rejected": rejected,
                          "evidence": evidence, "comparison": comparison})
@@ -177,12 +258,12 @@ def review(drawing, profile, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("drawing", type=Path)
-    parser.add_argument("profile", type=Path)
+    parser.add_argument("profile", type=Path, nargs="?")
     parser.add_argument("--boq", type=Path)
     parser.add_argument("--summary", action="store_true", help="limit evidence previews; retain counts")
     args = parser.parse_args()
     try:
-        profile = json.loads(args.profile.read_text(encoding="utf-8-sig"))
+        profile = json.loads(args.profile.read_text(encoding="utf-8-sig")) if args.profile else None
         result = review(args.drawing, profile, load_boq(args.boq) if args.boq else {})
     except (OSError, ezdxf.DXFError, TypeError, AttributeError, KeyError,
             ArithmeticError, ValueError) as exc:
@@ -190,7 +271,7 @@ def main():
                   "reason": "drawing_profile_or_boq_rejected", "diagnostic": str(exc)}
     if args.summary:
         for group in result.get("groups", []):
-            for key in ("evidence", "rejected", "duplicate_groups"):
+            for key in ("evidence", "rejected", "duplicate_groups", "candidate_handles"):
                 group[f"{key}_count"] = len(group[key])
                 group[key] = group[key][:8]
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))

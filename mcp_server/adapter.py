@@ -8,6 +8,7 @@ import math
 import os
 import subprocess
 import sys
+from stat import S_ISDIR, S_ISREG
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,9 +21,15 @@ MAX_RESULT_BYTES = 1024 * 1024
 MAX_ITEMS = 8
 PREVIEW_FIELDS = {"candidates", "doors", "corridors", "rooms", "findings", "frames", "groups",
                   "issues", "unknown_layers", "noncompliant_layers", "unknown_signatures",
-                  "rejected", "duplicate_groups", "unmapped_boq_items", "paper_layouts"}
+                  "rejected", "duplicate_groups", "unmapped_boq_items", "paper_layouts",
+                  "directory_rows", "directory_links"}
 CHECKERS = {"check_input_gates.py", "check_semantics.py",
             "check_clear_width.py", "check_egress_distance.py", "check_title_block.py"}
+_LAUNCH_PROJECT_ROOT = None
+
+
+class ProjectInputError(ValueError):
+    """A client-safe diagnostic without filesystem paths."""
 
 
 def unknown(reason):
@@ -34,22 +41,59 @@ def resolve_drawing(relative_path):
     return resolve_project_file(relative_path, ".dxf", MAX_DXF_BYTES)
 
 
-def resolve_project_file(relative_path, suffix, max_bytes):
-    configured = os.environ.get("DWG_REVIEW_ROOT")
+def project_root():
+    configured = _LAUNCH_PROJECT_ROOT or os.environ.get("DWG_REVIEW_ROOT")
     if not configured:
-        raise ValueError("project root not configured")
+        raise ProjectInputError("project_root_not_configured")
+    try:
+        root = Path(configured).resolve(strict=True)
+        if not S_ISDIR(root.stat().st_mode):
+            raise ProjectInputError("project_root_not_directory")
+    except PermissionError:
+        raise ProjectInputError("project_root_access_denied") from None
+    except (OSError, RuntimeError, TypeError):
+        raise ProjectInputError("project_root_unavailable") from None
+    return root
+
+
+def configure_project_root(root):
+    """A trusted launch argument takes precedence over inherited variables."""
+    global _LAUNCH_PROJECT_ROOT
+    if not root.is_absolute():
+        raise ProjectInputError("project_root_must_be_absolute")
+    _LAUNCH_PROJECT_ROOT = root
+    try:
+        _LAUNCH_PROJECT_ROOT = project_root()
+    except ProjectInputError:
+        _LAUNCH_PROJECT_ROOT = None
+        raise
+
+
+def resolve_project_file(relative_path, suffix, max_bytes):
+    if not isinstance(relative_path, str):
+        raise ProjectInputError("unexpected_input_path")
     supplied = Path(relative_path)
     if (supplied.anchor or ".." in supplied.parts or ":" in relative_path
             or supplied.suffix.lower() != suffix):
-        raise ValueError("expected a relative permitted file path")
-    root = Path(configured).resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError("invalid project root")
-    path = (root / supplied).resolve(strict=True)
-    if not path.is_relative_to(root) or path.suffix.lower() != suffix or not path.is_file():
-        raise ValueError("file outside permitted root or wrong type")
-    if path.stat().st_size > max_bytes:
-        raise ValueError("drawing too large for this adapter")
+        raise ProjectInputError("unexpected_input_path")
+    root = project_root()
+    try:
+        path = (root / supplied).resolve(strict=True)
+        if not path.is_relative_to(root) or path.suffix.lower() != suffix:
+            raise ProjectInputError("input_outside_project")
+        info = path.stat()
+        if not S_ISREG(info.st_mode):
+            raise ProjectInputError("input_not_regular_file")
+        if info.st_size > max_bytes:
+            raise ProjectInputError("input_too_large")
+        with path.open("rb"):
+            pass
+    except FileNotFoundError:
+        raise ProjectInputError("input_not_found_in_project") from None
+    except PermissionError:
+        raise ProjectInputError("input_access_denied") from None
+    except (OSError, RuntimeError):
+        raise ProjectInputError("input_unavailable") from None
     return path
 
 
@@ -136,8 +180,8 @@ def check(name, drawing, options=()):
 def inspect(drawing, profile=None):
     try:
         drawing_path = resolve_drawing(drawing)
-    except (ValueError, OSError, RuntimeError, TypeError):
-        failure = unknown("drawing_unavailable_or_outside_project")
+    except ProjectInputError as exc:
+        failure = {**unknown("drawing_unavailable_or_outside_project"), "input_diagnostic": str(exc)}
         return {**failure, "input_quality": failure, "semantics": failure}
     options = ()
     if profile is not None:
@@ -244,14 +288,14 @@ def title_blocks(drawing, calibration=None):
 def quantity(drawing, profile, boq=None):
     try:
         path = resolve_drawing(drawing)
-        mapping = resolve_project_file(profile, ".json", MAX_RESULT_BYTES)
+        mapping = [str(resolve_project_file(profile, ".json", MAX_RESULT_BYTES))] if profile is not None else []
         options = []
         if boq is not None:
             options = ["--boq", str(resolve_project_file(boq, ".csv", MAX_RESULT_BYTES))]
     except (ValueError, OSError, RuntimeError, TypeError):
         return unknown("drawing_profile_or_boq_unavailable")
     data, code, error = run_json(ROOT / "scripts" / "quantity_review.py",
-                                 [str(path), str(mapping), *options, "--summary"])
+                                 [str(path), *mapping, *options, "--summary"])
     if error or not isinstance(data, dict):
         return unknown(error or "invalid_quantity_result")
     # Detailed parse errors may contain local paths. CLI retains those diagnostics.

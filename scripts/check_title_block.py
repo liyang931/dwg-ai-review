@@ -4,12 +4,13 @@ Unknown templates are UNKNOWN, not missing drawing fields. Complete candidate
 fields are not proof of complete drawing inventory or code compliance.
 """
 import argparse
+from collections import defaultdict
 import json
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from dwg_common import load_dxf
-from title_inventory import extract_inventory,FIELDS
+from title_inventory import extract_inventory,FIELDS,normalize
 
 def extract_title_info(doc):
     inventory=extract_inventory(doc)
@@ -24,6 +25,29 @@ def review_files(paths):
     for index,path in enumerate(paths):
         inventory=extract_inventory(load_dxf(path))
         candidates=inventory["candidates"]
+        register = defaultdict(list)
+        for row in inventory["directory_rows"]:
+            register[row["drawing_number"]].append(row)
+        same_file = defaultdict(list)
+        for candidate in candidates:
+            if candidate["status"] == "CANDIDATE_COMPLETE":
+                same_file[candidate["fields"]["图号"]].append(candidate)
+        links = []
+        for number in sorted(set(register).intersection(same_file)):
+            if len(register[number]) != 1 or len(same_file[number]) != 1:
+                continue
+            row, candidate = register[number][0], same_file[number][0]
+            title_evidence = candidate["evidence"]["图名"]
+            equal = normalize(row["drawing_title"]) == normalize(candidate["fields"]["图名"])
+            links.append({"number": number, "matches_directory_title": equal,
+                          "directory": row, "frame_title_evidence": title_evidence})
+            if not equal:
+                issues.append({"kind": "directory_title_candidate_difference", "number": number,
+                               "message": f"图号 {number} 的图纸目录和图框名称不一致",
+                               "evidence": [row, *title_evidence],
+                               "requires_snapshot_identity_review": True})
+        inventory["directory_links"] = links
+        inventory["directory_link_count"] = len(links)
         fields=candidates[0]["fields"] if len(candidates)==1 else dict.fromkeys(FIELDS)
         files.append({"file_index":index,"fields":fields,**inventory})
         if (not candidates or inventory["reasons"]

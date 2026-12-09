@@ -13,13 +13,15 @@
 
 将固定的 CPython 安装及虚拟环境放在持续保留的目录。避免以 Codex 缓存、系统临时目录及应用更新包路径作为 venv 的基础解释器。使用同一解释器安装 `mcp_server/requirements.txt` 和 `scripts/requirements.txt`。离线部署可将已核实的轮包作为 `--no-index --find-links <wheelhouse>` 的来源，并本地记录 `pip freeze` 和 `pip check`。
 
-MCP 的 `command` 写虚拟环境解释器的绝对路径，`args` 写 `mcp_server/server.py` 的绝对路径。将 `DWG_REVIEW_ROOT` 指向单独授权的工作环境。Windows 可将 `PYTHONUTF8` 设为 `1`，并为 `XDG_CACHE_HOME` 指定持久可写目录。用 MCP 客户端做 initialize、list_tools、call_tool 三步测试。修改配置后通过新客户端会话验证配置载入。
+MCP 的 `command` 写虚拟环境解释器的绝对路径，`args` 写 `mcp_server/server.py` 的绝对路径、`--project-root` 和单独授权工作环境的绝对路径。旧客户端可使用 `DWG_REVIEW_ROOT`。Windows 可将 `PYTHONUTF8` 设为 `1`，并为 `XDG_CACHE_HOME` 指定持久可写目录。用 MCP 客户端做 initialize、list_tools、call_tool 三步测试。修改配置后通过新客户端会话验证配置载入。
 
 `python scripts/convert_dwg.py input.dwg output.dxf --converter <absolute-path-to-dwg2dxf>` 调用本地 LibreDWG，记录退出码、诊断、解析门禁及哈希。失败返回退出码 2 和原因。已有 DXF 会保留且脚本返回冲突。项目版本、表格及完整扫描输出保存在本地，仓库只提交通用程序和合成回归。
 
 ## 工程量初筛
 
 `python scripts/quantity_review.py drawing.dxf profile.json --boq normalized.csv`，或者通过 MCP `screen_quantities(drawing, profile, boq)` 调用。配置含 `drawing_sha256` 和 `groups`，每组需提供 `item_id`、`scope`、`kind`（duct / pipe / cable / partition / ceiling / valve / equipment）、`basis`、`handles`。设备/阀门图块点数可指定 `count_unit`。
+
+查看新增的自动图元语义、网格图签识别、无句柄的局部选择和自动构件表示量入口。[识别与复核约定](engineering-discovery.md)
 
 | 计算口径 | 输入 | 当前边界 |
 | --- | --- | --- |

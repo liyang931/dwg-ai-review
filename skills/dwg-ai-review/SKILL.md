@@ -41,3 +41,7 @@ description: Assist with evidence-based review of DXF construction drawings and 
 实地试用依照 docs/project-pilot.md。对陌生图册先核对发行目录与修订，再通过 inspect_dxf(drawing, profile) 查未知图层和实体类型，从原生 DWG 样本核实语义后才应用项目映射。转档用 scripts/convert_dwg.py 记录哈希、诊断和失败原因。MCP 集合可能只返回预览，需完整证据时在本地跑对应 CLI，检查省略数量与 UNKNOWN。
 
 工程量初筛使用 screen_quantities(drawing, profile, boq) 或 scripts/quantity_review.py。只量测经定位选择的顶层模型空间图元。图面计算量、清单工程量、现场完成量分别记录。单位未定、代理、外参、错口径、同项重复或证据缺失时停止确定对应差额或结论。
+
+构件识别、图签网格和图面表示量见 docs/engineering-discovery.md。通过 inspect_dxf 的 engineering_graph 查看语义角色、尺寸差异和唯一近邻关系候选。screen_quantities 可省略 profile 以生成图面表示候选，或用绑定 SHA-256 的 selector 按范围、精确图层和块名筛查。检查同一构件的跨视图重复和清单口径。
+
+新会话的 MCP 由绝对路径启动参数 --project-root 固定本地读取范围。inspect_dxf 找不到工程输入时，先读 input_diagnostic，再核实启动参数和相对路径。重新读取配置使用新的客户端进程。详见 docs/mcp-integration.md。
