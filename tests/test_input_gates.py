@@ -13,13 +13,18 @@
 
 import json
 import subprocess
+import tempfile
+import sys
 import unittest
 from pathlib import Path
 
+import ezdxf
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
-FIXTURES = ROOT / "tests" / "fixtures"
-PY = ROOT / ".venv" / "bin" / "python"
+FIXTURES = None
+_fixture_temp = None
+PY = sys.executable
 
 
 def run_script(script, *args):
@@ -41,8 +46,12 @@ def run_gates_json(*args):
 
 def setUpModule():
     """生成 v3 测试夹具；生成失败则整个测试模块失败。"""
+    global FIXTURES, _fixture_temp
+    _fixture_temp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(_fixture_temp.cleanup)
+    FIXTURES = Path(_fixture_temp.name)
     proc = subprocess.run(
-        [str(PY), str(ROOT / "tests" / "make_test_dxf_v3.py")],
+        [str(PY), str(ROOT / "tests" / "make_test_dxf_v3.py"), "--output-dir", str(FIXTURES)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -82,6 +91,21 @@ class TestInputGates(unittest.TestCase):
         _, data = run_gates_json(FIXTURES / "gates.dxf")
         self.assertEqual(data["modelspace_entities"], 9)
         self.assertEqual(data["paperspace_entities"], 1)
+
+    def test_non_active_paper_layout_is_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawing = Path(tmp) / "layouts.dxf"
+            doc = ezdxf.new()
+            doc.paperspace().add_point((0, 0))
+            detail = doc.layouts.new("Detail")
+            detail.add_point((1, 1))
+            detail.add_point((2, 2))
+            doc.saveas(drawing)
+            code, result = run_gates_json(drawing, "--summary")
+            self.assertEqual(code, 0)
+            self.assertEqual(result["modelspace_entities"], 0)
+            self.assertEqual(result["paperspace_entities"], 3)
+            self.assertIn({"layout": "Detail", "entity_count": 2}, result["paper_layouts"])
 
     def test_duplicates_default_tolerance(self):
         # 默认容差 1mm：3 条同几何直线为 1 组（多余 2），2 个同几何圆为

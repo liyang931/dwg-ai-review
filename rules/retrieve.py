@@ -14,7 +14,7 @@
     python retrieve.py --json "疏散距离"        # 以 JSON 输出结果
 
 规则：
-- 精确查找优先：命中则只返回精确结果；未命中再走关键词检索。
+- 明确标准号＋条号或条号查询：只精确查找；无精确结果不得转为关键词命中。其他关键词查询可走 BM25。
 - 关键词检索为 BM25 风格打分（词频＋文档长度归一化），不含向量检索。
 - 查不到返回“未找到，判待核实”，不编造条文号。
 - status 为 pending 的规则会在输出中标注“待核实，不得作为引用依据”；
@@ -36,6 +36,7 @@ import math
 import os
 import re
 import sys
+import unicodedata
 
 DEFAULT_RULES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.jsonl")
 
@@ -77,27 +78,58 @@ def normalize(text):
     return "".join(out).lower()
 
 
-def std_short(standard):
-    """标准号简称，如 GB 50016-2014 -> gb50016；GB/T 11968-2020 -> gb/t11968。"""
-    m = re.search(r"(GB\s*/?\s*T?\s*\d+)", standard or "")
-    return normalize(m.group(1)) if m else normalize(standard)
+STANDARD_BASE = r"(?:gb|jgj|db\d{2}|cecs|t/cecs|cjj|jts|dl|sh|hg)(?:\s*/\s*t|t)?\s*\d+"
+EDITION = r"(?:-\d{4}(?:\(\d{4}年版\))?)?"
+STANDARD_TOKEN = re.compile(rf"(?<![a-z0-9]){STANDARD_BASE}{EDITION}(?![a-z0-9])")
+CLAUSE_IDENTITY = re.compile(
+    r"(表|§|第)?(\d+(?:\.\d+)+[a-z]?)(?:条)?(?:(?:第(\d+)款)|\((\d+)\))?"
+)
+RULE_ID = re.compile(r"(?<![a-z0-9])[a-z]+-\d+(?![a-z0-9-])")
+
+
+def standard_tokens(text):
+    normalized = unicodedata.normalize("NFKC", str(text or "")).lower()
+    normalized = normalized.translate(str.maketrans("–—−", "---"))
+    return [normalize(match.group()).replace("gbt", "gb/t")
+            for match in STANDARD_TOKEN.finditer(normalized)]
+
+
+def identity_parts(query):
+    """Parse an identity without dropping the edition, table marker or subclause."""
+    q = normalize(query).translate(str.maketrans("–—−", "---")).replace("gbt", "gb/t")
+    match = re.fullmatch(rf"({STANDARD_BASE}{EDITION})?({CLAUSE_IDENTITY.pattern})", q)
+    if not match:
+        return None
+    standard, _, kind, number, sub1, sub2 = match.groups()
+    return standard or "", "table" if kind == "表" else "article", number, sub1 or sub2 or ""
+
+
+def is_identity_query(query):
+    q = unicodedata.normalize("NFKC", str(query or "")).lower()
+    return (identity_parts(query) is not None or bool(standard_tokens(query))
+            or bool(RULE_ID.search(q))
+            or bool(re.search(r"(?:表|§|第)\s*\d+(?:\s*\.\s*\d+)+", q)))
 
 
 def exact_lookup(rules, query):
     """条文号精确查找：支持 clause 本身，或 标准号＋clause 的组合。"""
-    q = normalize(query)
+    q = normalize(query).translate(str.maketrans("–—−", "---")).replace("gbt", "gb/t")
+    requested = identity_parts(q)
+    requested_standard = q if re.fullmatch(rf"{STANDARD_BASE}{EDITION}", q) else None
     hits = []
     for rule in rules:
         clause = normalize(rule.get("clause", ""))
-        std = normalize(rule.get("standard", ""))
-        short = std_short(rule.get("standard", ""))
-        candidates = {
-            clause,
-            std + clause,
-            short + clause,
-            normalize(rule.get("rule_id", "")),
-        }
-        if q and q in candidates:
+        tokens = standard_tokens(rule.get("standard"))
+        # A reference that names multiple standards cannot establish clause ownership.
+        accepted = {tokens[0], tokens[0].split("-", 1)[0]} if len(tokens) == 1 else set()
+        actual = identity_parts(clause)
+        if (
+            (q and q in {clause, normalize(rule.get("rule_id"))})
+            or (requested_standard and requested_standard in accepted)
+            or any(q == standard + clause for standard in accepted if clause)
+            or (requested and actual and requested[1:] == actual[1:]
+                and (not requested[0] or requested[0] in accepted))
+        ):
             hits.append(rule)
     return hits
 
@@ -209,13 +241,18 @@ def main(argv=None):
     hits = exact_lookup(rules, query)
     mode = "精确命中"
     scored = None
-    if not hits and not args.clause:
+    exact_only = bool(args.clause) or is_identity_query(query)
+    if not hits and not exact_only:
         scored = bm25_search(rules, query, limit=args.limit)
         hits = [rule for _, rule in scored]
         mode = "关键词命中"
 
     if not hits:
-        print("未找到，判待核实")
+        if args.json:
+            print(json.dumps({"status":"NO_EXACT_MATCH" if exact_only else "NO_CANDIDATES",
+                              "candidates":[]}, ensure_ascii=False))
+        else:
+            print("无精确结果，判待核实" if exact_only else "未找到，判待核实")
         return 1
 
     if args.json:

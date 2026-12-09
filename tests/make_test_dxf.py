@@ -20,7 +20,7 @@
                    A-EMPTY 空图层、一个实体在 0 层
 
 用法：
-    python tests/make_test_dxf.py
+    python tests/make_test_dxf.py --output-dir <temporary-directory>
 """
 
 import csv
@@ -147,6 +147,12 @@ def make_layers():
 
 
 def main():
+    import argparse
+    global FIXTURES
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir",type=Path,required=True,
+                        help="explicit directory for generated synthetic fixtures")
+    FIXTURES = parser.parse_args().output_dir
     FIXTURES.mkdir(parents=True, exist_ok=True)
     make_title_ok()
     make_title_pair()

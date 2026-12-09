@@ -32,16 +32,21 @@ TODO（不许假装完成）：
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from check_input_gates import check_input_gates, summarize_input_gates
 from check_layers import load_config as load_layer_config
 from dwg_common import load_dxf
+from engineering_graph import inspect_engineering
+from component_views import inspect_components
 from semantic import (
     UNKNOWN,
     load_roles_config,
     classify_drawing,
+    classify_entity,
     unknown_layer_names,
 )
 
@@ -53,6 +58,10 @@ def check_semantics(doc, roles_config, layer_patterns, allowed_exact):
     role_counts = classify_drawing(doc, roles_config)
     unknown_layers = unknown_layer_names(doc, roles_config)
     unknown_count = role_counts.get(UNKNOWN, 0)
+    unknown_signatures = Counter(
+        (entity.dxf.layer, entity.dxftype())
+        for entity in doc.modelspace() if classify_entity(entity, roles_config) == UNKNOWN
+    )
 
     # (b) 违反图层约定：0 层实体数；不合规图层名（0 层已由 0 层项
     # 覆盖，不重复记；Defpoints 层名本身符合命名规则，不另记）。
@@ -89,6 +98,12 @@ def check_semantics(doc, roles_config, layer_patterns, allowed_exact):
         "role_counts": role_counts,
         "unknown_count": unknown_count,
         "unknown_layers": unknown_layers,
+        "unknown_signatures": [
+            {"layer": layer, "entity_type": entity_type, "count": count}
+            for (layer, entity_type), count in unknown_signatures.most_common(30)
+        ],
+        "unknown_signature_count": len(unknown_signatures),
+        "recognition_basis": "model_space_layer_and_block_names_only",
         "zero_layer_count": zero_layer_count,
         "noncompliant_layers": noncompliant_layers,
         "warnings": warnings,
@@ -107,7 +122,13 @@ def main(argv=None):
         help="配置文件（默认 scripts/layers.default.json）",
     )
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    parser.add_argument("--with-input-quality", action="store_true",
+                        help="JSON 同时输出输入门禁；共用一次 DXF 解析")
+    parser.add_argument("--engineering-details", action="store_true",
+                        help="JSON 包含每个顶层图元及完整关联候选，适用于本地复核")
     args = parser.parse_args(argv)
+    if args.with_input_quality and not args.json:
+        parser.error("--with-input-quality requires --json")
 
     roles_config = load_roles_config(args.config)
     layer_patterns, allowed_exact = load_layer_config(args.config)
@@ -117,6 +138,12 @@ def main(argv=None):
     )
 
     if args.json:
+        result["engineering_graph"] = inspect_engineering(doc, args.engineering_details)
+        result["component_views"] = inspect_components(doc, args.engineering_details)
+        if args.with_input_quality:
+            result = {"input_quality": summarize_input_gates(check_input_gates(doc)),
+                      "semantics": {key: value for key, value in result.items()
+                                    if key not in ("warnings", "passed")}}
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"图纸：{args.dxf}（配置：{args.config}）")
