@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from decimal import Decimal
+from fractions import Fraction
 import csv
 import json
 import math
@@ -174,6 +175,39 @@ def select_rule(model, group):
     return handles, unresolved
 
 
+def overlapping_runs(segments):
+    """Connected positive-length overlaps on exact 3D supporting lines.
+
+    Keep occurrences, including backtracking inside a single polyline.
+    Endpoints of each segment are lexicographically sorted by measure().
+    """
+    lines = defaultdict(list)
+    for (a, b), handle in segments:
+        if a == b:
+            continue
+        axis = next(i for i in range(3) if a[i] != b[i])
+        start = tuple(map(Fraction, a))
+        delta = [Fraction(v) - u for u, v in zip(start, b)]
+        slope = tuple(d / delta[axis] for d in delta)
+        intercept = tuple(u - m * start[axis] for u, m in zip(start, slope))
+        lines[slope, intercept].append((a[axis], b[axis], handle))
+
+    conflicts = set()
+    for runs in lines.values():
+        end, members = None, []
+        for low, high, handle in sorted(runs):
+            if end is None or low >= end:
+                if len(members) > 1:
+                    conflicts.add(tuple(sorted(set(members))))
+                end, members = high, [handle]
+            else:
+                end = max(end, high)
+                members.append(handle)
+        if len(members) > 1:
+            conflicts.add(tuple(sorted(set(members))))
+    return conflicts
+
+
 def view_measurements(doc, component_review, gates):
     """Keep candidate measurements within one bounded model-space plan."""
     grouped = defaultdict(list)
@@ -190,6 +224,7 @@ def view_measurements(doc, component_review, gates):
     results = []
     for (view_id, kind, basis), rows in sorted(grouped.items()):
         evidence, rejected, possible_duplicates = [], [], defaultdict(set)
+        segments = []
         attribute_ids = defaultdict(set)
         for row in rows if not gates else []:
             handle = row["representation"]["handle"]
@@ -211,14 +246,17 @@ def view_measurements(doc, component_review, gates):
                 if basis == "insert_count":
                     keys = point
                 for key in keys if basis == "centerline" else (keys,):
-                    possible_duplicates[key].add(handle)
+                    if basis == 'centerline':
+                        segments.append((key, handle))
+                    else:
+                        possible_duplicates[key].add(handle)
                 if row.get("instance_tag"):
                     attribute_ids[row["instance_tag"]].add(handle)
             except (KeyError, ValueError) as exc:
                 rejected.append({"handle": handle, "reason": str(exc)})
         duplicates = sorted({tuple(sorted(handles))
                              for handles in (*possible_duplicates.values(), *attribute_ids.values())
-                             if len(handles) > 1})
+                             if len(handles) > 1} | overlapping_runs(segments))
         total = (math.fsum(row["quantity"] for row in evidence)
                  if evidence and not rejected and not duplicates else None)
         unit = "台" if kind == "fan_filter_unit" else UNITS[basis]
@@ -288,6 +326,7 @@ def review(drawing, profile, rows):
             if unit not in {"个", "台", "套", "樘", "只"}:
                 raise ValueError("invalid_count_unit")
         evidence, rejected = [], list(unresolved)
+        segments = []
         keys = defaultdict(set)
         for handle in chosen if not gates else []:
             try:
@@ -295,16 +334,17 @@ def review(drawing, profile, rows):
                 value, geometry, point = measure(entity, basis)
                 evidence.append({"handle": handle, "layout": "Model", "layer": entity.dxf.layer,
                                  "point_mm": point, "quantity": value})
-                # A single polyline and multiple LINE entities can encode the
-                # same run. Track shared exact segments for centerlines.
-                for key in geometry if basis == "centerline" else (geometry,):
-                    keys[key].add(handle)
+                if basis == "centerline":
+                    segments.extend((edge, handle) for edge in geometry)
+                else:
+                    keys[geometry].add(handle)
             except KeyError:
                 rejected.append({"handle": handle, "reason": "not_found_in_model_space"})
             except ValueError as exc:
                 rejected.append({"handle": handle, "reason": str(exc)})
-        duplicates = sorted({tuple(sorted(members)) for members in keys.values() if len(members) > 1})
-        total = math.fsum(item["quantity"] for item in evidence) if evidence else None
+        duplicates = sorted(overlapping_runs(segments) | {
+            tuple(sorted(members)) for members in keys.values() if len(members) > 1})
+        total = math.fsum(item["quantity"] for item in evidence) if evidence and not duplicates else None
         comparison = ({"status": "UNKNOWN", "reason": "automatic_scope_not_verified"}
                       if automatic else compare(group, rows.get(item_id, []), total, unit,
                           bool(evidence) and not rejected and not duplicates and not gates))

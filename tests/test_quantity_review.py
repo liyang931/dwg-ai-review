@@ -63,3 +63,21 @@ class QuantityReviewTests(unittest.TestCase):
         bowtie = self.model.add_lwpolyline([(0, 0), (2000, 3000), (2000, 0), (0, 3000)], close=True)
         self.assertEqual(self.run_selection([bowtie], "gross_outline")["rejected"][0]["reason"],
                          "invalid_outline")
+
+    def test_split_overlap_and_backtracking_block_quantity(self):
+        line = self.model.add_line((4000, 4000), (0, 0))
+        poly = self.model.add_lwpolyline([(1000, 1000), (2000, 2000), (5000, 5000)])
+        back = self.model.add_lwpolyline([(0, 0), (2000, 0), (500, 0)])
+        for entities in ([line, poly], [back]):
+            with self.subTest(size=len(entities)):
+                group = self.run_selection(entities)
+                self.assertIsNone(group["selected_quantity"])
+                self.assertEqual(group["comparison"]["status"], "UNKNOWN")
+                self.assertEqual(set(group["duplicate_groups"][0]), {e.dxf.handle for e in entities})
+
+    def test_endpoint_crossing_and_distinct_heights_remain_separate(self):
+        lines = [self.model.add_line(*ends) for ends in [
+            ((0, 0), (1000, 0)), ((1000, 0), (2000, 0)),
+            ((500, -500), (500, 500)), ((0, 0, 1), (1000, 0, 1)),
+            ((0, 0, 0), (0, 0, 1000))]]
+        self.assertEqual(self.run_selection(lines)["selected_quantity"], 5)

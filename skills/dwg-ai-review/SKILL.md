@@ -47,3 +47,9 @@ description: Assist with evidence-based review of DXF construction drawings and 
 新会话的 MCP 由绝对路径启动参数 --project-root 固定本地读取范围。inspect_dxf 找不到工程输入时，先读 input_diagnostic，再核实启动参数和相对路径。重新读取配置使用新的客户端进程。详见 docs/mcp-integration.md。
 
 第三阶段工程试用见 docs/view-component-pilot.md。inspect_dxf 的 component_views 记录图例几何、视图边界、候选构件与显式实例编号。screen_quantities 的 view_measurements 按候选平面视图筛查；单视图候选量仍需复核图号、楼层、范围、重复和计量口径，禁止作为设计总量或现场量。项目清单对照继续使用按图纸哈希绑定的核定范围。
+
+### 中心线重叠复核
+
+对同一个平面视图内同类中心线或同一清单选择组，检查 LINE 和无弧度多段线在三维空间中的共线重叠。只在重叠长度大于零时记录冲突。duplicate_groups 是沿直线连通的疑似重叠句柄组，单个句柄表示同一多段线折返。组内各段不一定两两重合。遇到重叠时不得累加 evidence 内的分项读数，需回看原图核实构件身份、标高、系统及范围。汇总值和清单差额均不可用。
+
+仅按解析后的坐标精确判断。微小偏移、弧段、跨组或跨图重复仍需独立复核。不同标高的投影重合、单点相交和端点相接均不据此判断重复。未命中不能证明无重复。
