@@ -10,7 +10,7 @@ SIZE = re.compile(r"([1-9]\d{0,5})[X×*]([1-9]\d{0,5})[X×*]([1-9]\d{0,5})(?:MM)
 TAG = re.compile(r"[A-Z][A-Z0-9_.-]{0,29}[-_][A-Z0-9]{1,16}", re.I)
 
 
-def schedules(captions, placements, details=False):
+def schedules(captions, placements, details=False, *, keep_rows=False):
     """Pair explicit ID and L/W/H columns. Ambiguity must not assign a size."""
     headers, units, tags, sizes = [], [], [], []
     legend_headers = []
@@ -142,5 +142,5 @@ def schedules(captions, placements, details=False):
                    by_view_kind=dict(Counter(m["view_kind"] for m in matches)),
                    examples=matches if details else matches[:3])
     return {"status": "CANDIDATES_ONLY" if rows else "UNKNOWN",
-            "row_count": len(rows), "rows": rows if details else rows[:8],
+            "row_count": len(rows), "rows": rows if details or keep_rows else rows[:8],
             "unresolved": dict(issues)}

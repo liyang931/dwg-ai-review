@@ -62,3 +62,5 @@ representation_count 统计支持的非已知图例块参照，含未定位视�
 
 
 图块插入点可能远离实际图形。仅对可处理的平面块按图形范围判定视图，跨界、嵌套、不支持的图形及含宽度多段线保持未定位。若设备编号与尺寸列之间存在明确图例列，分别查看 legend.symbol、legend.block_name 及 legend.plan_representations。后者按视图记录同定义参照，不能当作设备台数。legend_code_conflict 表示行位置与名称证据冲突，须回查设备表、平面和设计版本。不得自动按编号合并、改名或结算。
+
+设备表图例的 shape_search 对已定位平面中的其他块定义检索同形候选。按定义内直线、无弧多段线及圆的归一化几何匹配，允许直角旋转及镜像。只有候选证据，不改变型号或数量。多行共用几何返回 ambiguous。no_alias_match 限于可检索范围，检查 plan_inserts_without_fingerprint 和未定位对象。版本对比必须保留图纸哈希、图框、图例和参照句柄，不可将同名或同形视为同一设备。

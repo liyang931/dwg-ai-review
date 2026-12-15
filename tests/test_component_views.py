@@ -156,3 +156,26 @@ class ComponentViewsTests(unittest.TestCase):
         self.assertEqual(first["competing_rows"], ["X-09"])
         self.assertEqual(sum(second["legend"]["plan_representations"].values()), 1)
         self.assertNotIn("representation_count", first)
+
+    def test_alias_search_keeps_mirror_separate_from_identity(self):
+        doc = model_with_legend()
+        m = doc.modelspace()
+        text(m, "设备编号", (50, 300))
+        text(m, "Symbol", (140, 300))
+        text(m, "(L×W×H)mm", (200, 280))
+        for y, code in [(250, "Y-01"), (220, "Y-02")]:
+            text(m, code, (50, y))
+            text(m, "600x300x210", (200, y))
+        m.add_blockref("A-18", (135, 245))
+        b = doc.blocks.new("mirror")
+        b.add_lwpolyline([(0, 0), (10, 0), (10, 10), (0, 10)], close=True)
+        b.add_line((10, 0), (0, 10))
+        m.add_blockref("mirror", (1420, 180))
+        m.add_blockref("mirror", (1460, 180), dxfattribs={"xscale": 2})
+        def first():
+            return inspect_components(doc)["equipment_schedule"]["rows"][0]["legend"]
+        result = first()
+        self.assertEqual(result["shape_search"]["other_definition_references"], 2)
+        self.assertEqual(result["plan_representations"], {})
+        m.add_blockref("mirror", (135, 215))
+        self.assertEqual(first()["shape_search"]["status"], "ambiguous")

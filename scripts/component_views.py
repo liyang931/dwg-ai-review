@@ -178,6 +178,75 @@ def geometry_signature(insert):
         for x, y in points))) for kind, points, radius in primitives))
 
 
+def orientation_key(signature):
+    """Compare block definitions under quarter-turns and reflections.
+
+    Convert the existing five-place fingerprint to integers before reflecting
+    coordinates. Offset each variant using its own extrema, including radii.
+    This key is for retrieval only, never identity or measured size.
+    """
+    def variant(swap, sx, sy):
+        coords = []
+        for kind, radius, points in signature:
+            pts = [(sx * round(p[int(swap)] * 100000),
+                    sy * round(p[int(not swap)] * 100000)) for p in points]
+            coords.append((kind, round(radius * 100000), pts))
+        ox = min(x - r for _, r, pts in coords for x, _ in pts)
+        oy = min(y - r for _, r, pts in coords for _, y in pts)
+        return tuple(sorted((k, r, tuple(sorted((x-ox, y-oy) for x, y in pts)))
+                            for k, r, pts in coords))
+
+    return min(variant(swap, sx, sy) for swap in (False, True)
+               for sx in (-1, 1) for sy in (-1, 1))
+
+
+def schedule_peers(report, placements, signatures, details):
+    """Separate same-shape/different-definition evidence from schedule counts."""
+    rows = [row for row in report["rows"] if "legend" in row]
+    if not rows:
+        return
+    keys = {}
+    groups = defaultdict(list)
+    legends = {row["legend"]["symbol"]["handle"] for row in rows}
+    owners = defaultdict(set)
+    handles = {}
+    unsupported = 0
+    for entity, view, bounds in placements:
+        handle = entity.dxf.handle
+        if not view or (view["kind"] != "plan" and handle not in legends):
+            continue
+        name = entity.dxf.name
+        sig = signatures.get(name)
+        if not sig or abs(entity.dxf.xscale) != abs(entity.dxf.yscale):
+            unsupported += int(view["kind"] == "plan")
+            continue
+        if name not in keys:
+            keys[name] = orientation_key(sig)
+        key = keys[name]
+        if handle in legends:
+            handles[handle] = (name, key)
+            owners[key].add(handle)
+        else:
+            groups[key].append((entity, view["view_id"]))
+    report["plan_inserts_without_fingerprint"] = unsupported
+    for row in rows:
+        legend = row["legend"]
+        handle = legend["symbol"]["handle"]
+        if handle not in handles:
+            legend["shape_search"] = {"status": "unsupported"}
+            continue
+        name, key = handles[handle]
+        if len(owners[key]) != 1 or row["link"] in {"ambiguous_schedule", "ambiguous_legend"}:
+            legend["shape_search"] = {"status": "ambiguous"}
+            continue
+        peers = [{"insert": entity_ref(e), "view_id": vid, "block_name": e.dxf.name}
+                 for e, vid in groups[key] if e.dxf.name.casefold() != name.casefold()]
+        legend["shape_search"] = {
+            "status": "candidates_only" if peers else "no_alias_match",
+            "other_definition_references": len(peers),
+            "examples": peers if details else peers[:3]}
+
+
 def explicit_identity(entity):
     if entity.dxftype() != "INSERT":
         return None
@@ -349,8 +418,12 @@ def inspect_components(doc, include_details=False):
             continue
         links.append({"type": "cross_view_identity_candidate", "instance_tag": tag, "evidence": rows})
     region_rows = [row for row, _ in regions]
+    schedule = schedules(captions, placements, include_details, keep_rows=True)
+    schedule_peers(schedule, placements, signatures, include_details)
+    if not include_details:
+        schedule["rows"] = schedule["rows"][:8]
     return {**report, "status": "CANDIDATES_ONLY" if observations else "UNKNOWN",
-            "equipment_schedule": schedules(captions, placements, include_details),
+            "equipment_schedule": schedule,
             "views_count": len(regions), "observation_count": len(observations),
             "geometry_supported_count": sum(row["basis"] == "local_legend_geometry" for row in observations),
             "cross_view_link_count": len(links), "unresolved_counts": dict(uncertain),
