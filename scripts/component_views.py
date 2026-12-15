@@ -6,6 +6,7 @@ import re
 from ezdxf import bbox
 from shapely import Point, Polygon, STRtree, box
 
+from equipment_schedule import schedules
 from engineering_graph import classify, entity_ref, normalized, shape
 from title_grid import GRID_TYPES, frame_text, read_text
 from title_inventory import FIELDS, grid_label
@@ -287,10 +288,13 @@ def inspect_components(doc, include_details=False):
     labels = labeled_geometry(captions, ((entity, geom) for entity, geom, _, _ in geometry),
                               regions, region_tree)
     observations = []
+    placements = []
     uncertain = Counter()
     for entity, geom, base_role, basis in geometry:
         kind = entity.dxftype()
         view = locate(geom, region_tree, regions)
+        if kind == "INSERT":
+            placements.append((entity, view))
         donors = templates.get(signatures.get(entity.dxf.name), []) if kind == "INSERT" else []
         roles = {role for role, _, _ in donors}
         if len(roles) > 1 or (roles and base_role in COUNT_ROLES and base_role not in roles):
@@ -339,6 +343,7 @@ def inspect_components(doc, include_details=False):
         links.append({"type": "cross_view_identity_candidate", "instance_tag": tag, "evidence": rows})
     region_rows = [row for row, _ in regions]
     return {**report, "status": "CANDIDATES_ONLY" if observations else "UNKNOWN",
+            "equipment_schedule": schedules(captions, placements, include_details),
             "views_count": len(regions), "observation_count": len(observations),
             "geometry_supported_count": sum(row["basis"] == "local_legend_geometry" for row in observations),
             "cross_view_link_count": len(links), "unresolved_counts": dict(uncertain),

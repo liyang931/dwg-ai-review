@@ -53,3 +53,9 @@ description: Assist with evidence-based review of DXF construction drawings and 
 对同一个平面视图内同类中心线或同一清单选择组，检查 LINE 和无弧度多段线在三维空间中的共线重叠。只在重叠长度大于零时记录冲突。duplicate_groups 是沿直线连通的疑似重叠句柄组，单个句柄表示同一多段线折返。组内各段不一定两两重合。遇到重叠时不得累加 evidence 内的分项读数，需回看原图核实构件身份、标高、系统及范围。汇总值和清单差额均不可用。
 
 仅按解析后的坐标精确判断。微小偏移、弧段、跨组或跨图重复仍需独立复核。不同标高的投影重合、单点相交和端点相接均不据此判断重复。未命中不能证明无重复。
+
+### 设备表和图块关联
+
+inspect_dxf 的 semantics.details.component_views.equipment_schedule 提供水平设备表候选。仅当编号列和明确标注 L×W×H、mm 的尺寸列至少有两行对齐时提取。label_lwh_mm 是表内标注，不能用作图纸单位、块实测尺寸或数量依据。按规范化后的完整块名关联，保留前导零。重复编号或共用尺寸单元禁止关联。
+
+representation_count 统计支持的非已知图例块参照，含未定位视图。by_view_kind 按插入点分组，不能解释为台数。摘要最多八行、每行三个关联样本。完整证据用 scripts/check_semantics.py 文件.dxf --json --engineering-details 查看。跨表、旋转、缺单位、截断或未匹配需人工复核。

@@ -86,3 +86,38 @@ class ComponentViewsTests(unittest.TestCase):
         self.assertEqual(report["views_count"], 2)
         self.assertEqual(report["geometry_supported_count"], 0)
         self.assertGreater(report["unresolved_counts"]["conflicting_symbol_evidence"], 0)
+
+    def test_equipment_schedule_links_only_exact_codes_without_counting(self):
+        doc = model_with_legend()
+        m = doc.modelspace()
+        text(m, "设备编号", (50, 300))
+        text(m, "(L×W×H)mm", (200, 280))
+        for y, code in [(250, "X-91"), (220, "X-09")]:
+            text(m, code, (50, y))
+            text(m, "600x300x210", (200, y))
+        m.add_blockref("X-91", (380, 150))
+        result = inspect_components(doc)["equipment_schedule"]
+        self.assertEqual(result["row_count"], 2)
+        first, second = result["rows"]
+        self.assertEqual(first["by_view_kind"], {"plan": 1, "section": 1})
+        self.assertEqual(first["label_lwh_mm"], [600, 300, 210])
+        self.assertEqual(second["link"], "unresolved")
+        text(m, "X-91", (50, 190))
+        text(m, "500x300x210", (200, 190))
+        rows = inspect_components(doc)["equipment_schedule"]["rows"]
+        self.assertEqual(rows[0]["link"], "ambiguous_schedule")
+        self.assertNotIn("examples", rows[0])
+
+    def test_schedule_missing_units_and_competing_sizes(self):
+        doc = model_with_legend()
+        m = doc.modelspace()
+        text(m, "Equipment ID", (50, 300))
+        for y, code in [(250, "X-91"), (220, "X-09")]:
+            text(m, code, (50, y))
+            text(m, "600x300x210", (200, y))
+        self.assertFalse(inspect_components(doc)["equipment_schedule"]["rows"])
+        text(m, "LxWxH mm", (200, 280))
+        text(m, "600x500x210", (201, 250))
+        result = inspect_components(doc)["equipment_schedule"]
+        self.assertFalse(result["rows"])
+        self.assertEqual(result["unresolved"]["unpaired_or_ambiguous_tags"], 1)
