@@ -13,6 +13,7 @@ TAG = re.compile(r"[A-Z][A-Z0-9_.-]{0,29}[-_][A-Z0-9]{1,16}", re.I)
 def schedules(captions, placements, details=False):
     """Pair explicit ID and L/W/H columns. Ambiguity must not assign a size."""
     headers, units, tags, sizes = [], [], [], []
+    legend_headers = []
     result = {"status": "UNKNOWN", "row_count": 0, "rows": [], "unresolved": {}}
     issues = Counter()
     for e, value, p, h in captions:
@@ -27,14 +28,18 @@ def schedules(captions, placements, details=False):
             headers.append(cell)
         elif SIZE_HEADER.fullmatch(compact):
             units.append(cell)
+        elif compact.casefold() in {"图例", "symbol", "legend"}:
+            legend_headers.append(cell)
         elif TAG.fullmatch(value):
             tags.append((*cell, value.upper()))
         elif match := SIZE.fullmatch(compact):
             sizes.append((*cell, tuple(map(int, match.groups()))))
     if not headers or not units:
         return result
-    if len(headers) * (len(units) + len(tags) + len(sizes)) > 500000:
+    if len(headers) * (len(units) + len(tags) + len(sizes) + len(legend_headers)) > 500000:
         return {**result, "reason": "schedule_budget_exceeded"}
+    symbols = [(e, bounds) for e, view, bounds in placements
+               if view and view["kind"] == "legend" and bounds is not None]
     rows = []
     cost = 0
     for head, x, y, h in headers:
@@ -60,30 +65,79 @@ def schedules(captions, placements, details=False):
         if len(unique) < 2:
             issues["insufficient_table_rows"] += 1
             continue
+        legends = [(e, a) for e, a, b, height in legend_headers
+                   if x < a < u and abs(b-y) <= 2*h and .5*h <= height <= 2*h]
+        cost += len(unique) * len(symbols)
+        if cost > 250000:
+            return {**result, "reason": "schedule_budget_exceeded"}
         for tag, size in sorted(unique, key=lambda pair: -pair[0][2]):
             rows.append({"code": tag[4], "label_lwh_mm": list(size[4]),
                          "source": {key: entity_ref(e) for key, e in
                                     zip(("id_header", "size_header", "code", "size"),
                                         (head, unit, tag[0], size[0]))}})
+            if len(legends) != 1:
+                continue
+            header, col = legends[0]
+            matches = []
+            for symbol, bounds in symbols:
+                a, b, c, top = bounds.bounds
+                if (x < a < c < u and abs((a+c)/2-col) <= 1.5*h
+                        and abs((b+top)/2-tag[2]) <= .55*tag[3]
+                        and top-b <= 3*tag[3]):
+                    matches.append((symbol, bounds))
+            if len(matches) == 1:
+                symbol, bounds = matches[0]
+                rows[-1]["legend"] = {"header": entity_ref(header), "symbol": entity_ref(symbol),
+                                      "bounds_xy": list(bounds.bounds),
+                                      "block_name": normalized(symbol.dxf.name).upper()}
+            elif matches:
+                rows[-1]["legend_ambiguous"] = True
     repeated = Counter(row["code"] for row in rows)
     cells = Counter(row["source"]["size"]["handle"] for row in rows)
     hits = defaultdict(list)
-    for entity, view in placements:
+    owners = defaultdict(set)
+    uses = Counter()
+    for row in rows:
+        if "legend" in row:
+            owners[row["legend"]["block_name"]].add(row["code"])
+            uses[row["legend"]["symbol"]["handle"]] += 1
+    conflicts = set()
+    for name, codes in owners.items():
+        if len(codes) > 1 or (name in repeated and codes != {name}):
+            conflicts.update(codes)
+            if name in repeated:
+                conflicts.add(name)
+    for entity, view, bounds in placements:
         if view and view["kind"] == "legend":
             continue
         code = normalized(entity.dxf.name).upper()
-        if code in repeated:
+        if code in repeated or code in owners:
             hits[code].append({"insert": entity_ref(entity),
                                "view_id": view["view_id"] if view else None,
                                "view_kind": view["kind"] if view else "unresolved"})
     for row in rows:
         code = row["code"]
+        legend = row.get("legend")
+        if row.get("legend_ambiguous") or (legend and uses[legend["symbol"]["handle"]] > 1):
+            row["link"] = "ambiguous_legend"
+            issues["ambiguous_legend"] += 1
+            continue
         if repeated[code] > 1 or cells[row["source"]["size"]["handle"]] > 1:
             row["link"] = "ambiguous_schedule"
             issues["ambiguous_schedule"] += 1
             continue
+        if legend:
+            refs = [item for item in hits[legend["block_name"]] if item["view_kind"] == "plan"]
+            legend["plan_representations"] = dict(Counter(item["view_id"] for item in refs))
+            legend["examples"] = refs if details else refs[:3]
+        if code in conflicts or (legend and hits[code] and legend["block_name"] != code):
+            row.update(link="legend_code_conflict", exact_name_references=len(hits[code]),
+                       competing_rows=sorted(owners.get(code, set()) - {code}))
+            issues["legend_code_conflict"] += 1
+            continue
         matches = sorted(hits[code], key=lambda item: item["view_kind"] != "plan")
-        row.update(link="exact_block_name_candidate" if matches else "unresolved",
+        row.update(link="exact_block_name_candidate" if matches else
+                   "legend_definition_candidate" if legend else "unresolved",
                    representation_count=len(matches),
                    by_view_kind=dict(Counter(m["view_kind"] for m in matches)),
                    examples=matches if details else matches[:3])

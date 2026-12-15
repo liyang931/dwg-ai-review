@@ -121,3 +121,38 @@ class ComponentViewsTests(unittest.TestCase):
         result = inspect_components(doc)["equipment_schedule"]
         self.assertFalse(result["rows"])
         self.assertEqual(result["unresolved"]["unpaired_or_ambiguous_tags"], 1)
+
+    def test_remote_base_point_and_nonzero_block_origin(self):
+        doc = model_with_legend()
+        m = doc.modelspace()
+        block = doc.blocks.new("shifted", base_point=(500, 0))
+        block.add_lwpolyline([(1500, 0), (1520, 0), (1520, 10), (1500, 10)], close=True)
+        e = m.add_blockref("shifted", (200, 200))
+        from engineering_graph import symbol_bounds
+        from quantity_review import select_rule
+        self.assertEqual(symbol_bounds(e, {}).bounds, (1200, 200, 1220, 210))
+        group = {"basis": "insert_count", "selector": {"layers": ["0"],
+                 "block_names": ["shifted"], "bounds_xy": [1000, 0, 1800, 500]}}
+        self.assertEqual(select_rule(m, group), ([e.dxf.handle], []))
+        e.dxf.rotation = 90
+        e.dxf.xscale = -1
+        self.assertAlmostEqual(symbol_bounds(e, {}).bounds[1], -820)
+        block.add_text("unsupported")
+        self.assertIsNone(symbol_bounds(e, {}))
+
+    def test_legend_row_conflicts_with_exact_name(self):
+        doc = model_with_legend()
+        m = doc.modelspace()
+        text(m, "设备编号", (50, 300))
+        text(m, "Symbol", (140, 300))
+        text(m, "(L×W×H)mm", (200, 280))
+        for y, code in [(250, "X-91"), (220, "X-09")]:
+            text(m, code, (50, y))
+            text(m, "600x300x210", (200, y))
+        m.add_blockref("X-91", (109, 189))
+        report = inspect_components(doc)["equipment_schedule"]
+        self.assertEqual(report["unresolved"]["legend_code_conflict"], 2)
+        first, second = report["rows"]
+        self.assertEqual(first["competing_rows"], ["X-09"])
+        self.assertEqual(sum(second["legend"]["plan_representations"].values()), 1)
+        self.assertNotIn("representation_count", first)

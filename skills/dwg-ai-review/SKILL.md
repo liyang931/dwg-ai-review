@@ -58,4 +58,7 @@ description: Assist with evidence-based review of DXF construction drawings and 
 
 inspect_dxf 的 semantics.details.component_views.equipment_schedule 提供水平设备表候选。仅当编号列和明确标注 L×W×H、mm 的尺寸列至少有两行对齐时提取。label_lwh_mm 是表内标注，不能用作图纸单位、块实测尺寸或数量依据。按规范化后的完整块名关联，保留前导零。重复编号或共用尺寸单元禁止关联。
 
-representation_count 统计支持的非已知图例块参照，含未定位视图。by_view_kind 按插入点分组，不能解释为台数。摘要最多八行、每行三个关联样本。完整证据用 scripts/check_semantics.py 文件.dxf --json --engineering-details 查看。跨表、旋转、缺单位、截断或未匹配需人工复核。
+representation_count 统计支持的非已知图例块参照，含未定位视图。by_view_kind 按受支持的块图形变换后外包范围分组，不能解释为台数。摘要最多八行、每行三个关联样本。完整证据用 scripts/check_semantics.py 文件.dxf --json --engineering-details 查看。跨表、旋转、缺单位、截断或未匹配需人工复核。
+
+
+图块插入点可能远离实际图形。仅对可处理的平面块按图形范围判定视图，跨界、嵌套、不支持的图形及含宽度多段线保持未定位。若设备编号与尺寸列之间存在明确图例列，分别查看 legend.symbol、legend.block_name 及 legend.plan_representations。后者按视图记录同定义参照，不能当作设备台数。legend_code_conflict 表示行位置与名称证据冲突，须回查设备表、平面和设计版本。不得自动按编号合并、改名或结算。

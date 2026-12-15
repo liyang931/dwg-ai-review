@@ -5,8 +5,9 @@ from math import isfinite
 import re
 import unicodedata
 
+from ezdxf import bbox
 from ezdxf.xclip import XClip
-from shapely import LineString, Point, STRtree
+from shapely import box, LineString, Point, STRtree
 
 
 GEOMETRY = {"LINE", "LWPOLYLINE", "POLYLINE", "ARC", "CIRCLE", "HATCH", "INSERT"}
@@ -94,6 +95,45 @@ def shape(entity):
     return Point(coords[0]) if len(coords) == 1 else LineString(coords)
 
 
+def symbol_bounds(entity, cache):
+    """Conservative WCS envelope of flat block graphics, never the INSERT anchor.
+
+    Cache only definition-local bounds, scoped to one drawing. ATTRIB text
+    is annotation, not the physical symbol. Unknown graphics cannot be
+    dropped silently by bbox.extents.
+    """
+    if shape(entity) is None or entity.dxf.extrusion != (0, 0, 1):
+        return None
+    name = entity.dxf.name
+    if name not in cache:
+        block = entity.block()
+        cache[name] = None
+        if len(block) > 256:
+            return None
+        items = [e for e in block if e.dxftype() != "ATTDEF"]
+        supported = {"LINE", "LWPOLYLINE", "CIRCLE", "ARC", "ELLIPSE", "HATCH"}
+        if not items or any(e.dxftype() not in supported or e.dxf.get("invisible", 0)
+                            or (e.dxftype() == "LWPOLYLINE" and e.has_width)
+                            for e in items):
+            return None
+        extents = list(bbox.multi_flat(items, fast=True))
+        if len(extents) != len(items) or any(not b.has_data for b in extents):
+            return None
+        points = [p for b in extents for p in (b.extmin, b.extmax)]
+        if not all(isfinite(n) for p in points for n in p):
+            return None
+        cache[name] = tuple(bbox.BoundingBox(points).cube_vertices())
+    if cache[name] is None:
+        return None
+    corners = list(entity.matrix44().transform_vertices(cache[name]))
+    if any(not isfinite(n) for p in corners for n in p):
+        return None
+    xs, ys = [p.x for p in corners], [p.y for p in corners]
+    if min(xs) == max(xs) or min(ys) == max(ys):
+        return None
+    return box(min(xs), min(ys), max(xs), max(ys))
+
+
 def label_link_candidates(geometry_by_role, labels):
     trees = {role: (STRtree([item[0] for item in items]), items)
              for role, items in geometry_by_role.items() if items}
@@ -153,6 +193,7 @@ def inspect_engineering(doc, include_entities=False):
     entity_rows = []
     geometry_by_role = {role: [] for role in sorted(REFERENCE_ROLES)}
     labels = []
+    symbol_cache = {}
     association_enabled = len(model) <= MAX_ASSOCIATION_ENTITIES
     for entity in model:
         role, basis = classify(entity)
@@ -162,7 +203,8 @@ def inspect_engineering(doc, include_entities=False):
         if not association_enabled:
             continue
         if role in REFERENCE_ROLES:
-            geometry = shape(entity)
+            geometry = (symbol_bounds(entity, symbol_cache) if entity.dxftype() == "INSERT"
+                        else shape(entity))
             if geometry is not None:
                 geometry_by_role[role].append((geometry, entity))
         if entity.dxftype() == "TEXT":

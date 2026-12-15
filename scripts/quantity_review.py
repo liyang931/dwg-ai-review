@@ -17,7 +17,7 @@ from ezdxf.xclip import XClip
 from convert_dwg import file_sha256
 from component_views import COUNT_ROLES, inspect_components
 from dwg_common import geometry_input_reasons
-from engineering_graph import classify, normalized, shape
+from engineering_graph import classify, normalized, shape, symbol_bounds
 
 UNITS = {"centerline": "m", "gross_outline": "m²", "insert_count": "个"}
 UNIT_ALIASES = {"m": "m", "米": "m", "mm": "m", "毫米": "m",
@@ -155,6 +155,7 @@ def select_rule(model, group):
         raise ValueError("invalid_exact_block_names")
     layers = {normalized(value).casefold() for value in layers}
     blocks = {normalized(value).casefold() for value in blocks} if blocks else set()
+    cache = {}
     region = box(*bounds)
     handles = []
     unresolved = []
@@ -164,7 +165,7 @@ def select_rule(model, group):
             continue
         if blocks and normalized(entity.dxf.name).casefold() not in blocks:
             continue
-        geometry = shape(entity)
+        geometry = symbol_bounds(entity, cache) if kind == "INSERT" else shape(entity)
         if geometry is None:
             # Unsupported outline may enter the scope. Preserve uncertainty.
             unresolved.append({"handle": entity.dxf.handle, "reason": "selector_geometry_unresolved"})
@@ -244,6 +245,8 @@ def view_measurements(doc, component_review, gates):
                                  "other_view_reference_candidates": related[handle]})
                 # Identical insert coordinates using renamed blocks are still unresolved.
                 if basis == "insert_count":
+                    # Keep both checks: remote base points can also mask coincident graphics.
+                    possible_duplicates[("symbol", *row["symbol_bounds_xy"])].add(handle)
                     keys = point
                 for key in keys if basis == "centerline" else (keys,):
                     if basis == 'centerline':

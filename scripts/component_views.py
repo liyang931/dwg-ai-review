@@ -7,7 +7,7 @@ from ezdxf import bbox
 from shapely import Point, Polygon, STRtree, box
 
 from equipment_schedule import schedules
-from engineering_graph import classify, entity_ref, normalized, shape
+from engineering_graph import classify, entity_ref, normalized, shape, symbol_bounds
 from title_grid import GRID_TYPES, frame_text, read_text
 from title_inventory import FIELDS, grid_label
 
@@ -198,11 +198,11 @@ def locate(geom, tree, regions):
     return regions[hits[0]][0]
 
 
-def legend_templates(captions, inserts, regions, region_tree, signatures):
+def legend_templates(captions, inserts, regions, region_tree, signatures, footprints):
     templates = defaultdict(list)
     if not any(row["kind"] == "legend" for row, _ in regions):
         return templates
-    points = [shape(entity) for entity in inserts]
+    points = [footprints[entity.dxf.handle] for entity in inserts]
     tree = STRtree(points)
     for source, value, point, height in captions:
         scope = locate(point, region_tree, regions)
@@ -211,8 +211,8 @@ def legend_templates(captions, inserts, regions, region_tree, signatures):
             continue
         matches = []
         for i in tree.query(point.buffer(4 * height)):
-            position = points[i]
-            symbol_scope = locate(position, region_tree, regions)
+            position = points[i].centroid
+            symbol_scope = locate(points[i], region_tree, regions)
             if (symbol_scope == scope and 0 < point.x - position.x <= 4 * height
                     and abs(point.y - position.y) <= height):
                 matches.append(inserts[i])
@@ -274,7 +274,9 @@ def inspect_components(doc, include_details=False):
             name = entity.dxf.name
             if name not in signatures and shape(entity) is not None:
                 signatures[name] = geometry_signature(entity)
-    templates = legend_templates(captions, inserts, regions, region_tree, signatures)
+    cache = {}
+    footprints = {e.dxf.handle: symbol_bounds(e, cache) for e in inserts} if regions else {}
+    templates = legend_templates(captions, inserts, regions, region_tree, signatures, footprints)
     classify_all_linear = bool(regions) and any(
         pattern.fullmatch(value) for _, value, _, _ in captions for pattern in MEASUREMENT_TEXT.values())
     geometry = []
@@ -292,9 +294,10 @@ def inspect_components(doc, include_details=False):
     uncertain = Counter()
     for entity, geom, base_role, basis in geometry:
         kind = entity.dxftype()
-        view = locate(geom, region_tree, regions)
+        footprint = footprints.get(entity.dxf.handle) if kind == "INSERT" else geom
+        view = locate(footprint, region_tree, regions)
         if kind == "INSERT":
-            placements.append((entity, view))
+            placements.append((entity, view, footprint))
         donors = templates.get(signatures.get(entity.dxf.name), []) if kind == "INSERT" else []
         roles = {role for role, _, _ in donors}
         if len(roles) > 1 or (roles and base_role in COUNT_ROLES and base_role not in roles):
@@ -318,6 +321,10 @@ def inspect_components(doc, include_details=False):
                     "basis": "local_legend_geometry" if roles else basis,
                     "view_id": view["view_id"] if view else None,
                     "view_kind": view["kind"] if view else None}
+        if kind == "INSERT":
+            evidence["symbol_bounds_xy"] = list(footprint.bounds) if footprint is not None else None
+            if regions and footprint is None:
+                uncertain["symbol_extent_unresolved"] += 1
         if roles:
             evidence["legend"] = [{"caption": caption, "symbol": symbol} for _, caption, symbol in donors[:4]]
         if measurement_labels:
