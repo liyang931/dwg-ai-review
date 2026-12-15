@@ -3,29 +3,30 @@
 用途：
     在 WALL 图层上线段中做两类确定性量测，并与 --min-width 对比：
     (a) 门洞净宽：共线墙段之间的缺口长度；
-    (b) 走道净宽：平行墙线之间的垂向距离。
+    (b) 走道净宽：近似平行有限墙线段之间的最短距离。
 
 量测方法（输出中同样写明）：
     (a) 门洞：取 WALL 图层上线段两两配对，若方向夹角 < 1° 且垂向偏移
         < 50mm 视为共线；沿线方向的缺口长度在 600–2000mm 之间时记为
-        一个门洞，缺口长度即实测净宽。名义宽取缺口中点 1.5m 内最近的
-        INSERT 图块，若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
+        一个门洞，缺口长度是墙线间几何量，不是有效通行净宽。名义宽取缺口中点 1.5m 内最近的已识别门标记
+        INSERT 图块（等距歧义不取），若图块名匹配 ^M(\\d{2})(\\d{2})$（如 M1021），
         名义宽 = 前两位数字 × 100mm；否则名义宽记“未提供”。
-    (b) 走道：取 WALL 图层上平行线段对，方向夹角 < 1°，垂向距离
-        1000–3000mm，且沿线重叠投影长度 > 2000mm，垂向距离即走道净宽。
+    (b) 走道：取 WALL 图层上近似平行线段对，方向夹角 < 1°，有限线段最短距离
+        1000–3000mm，且双向纵向投影重叠均 > 2000mm。该距离只是候选几何量。
 
+    小于常规缺口下限但存在近距离匹配门图块时，也纳入候选筛查。
     名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，
     请改图块属性或 --door-pattern。
 
 输入约定：
     - 图纸为 DXF 文件；墙线须为 WALL 图层（可用 --wall-layer 改名）
-      上的 LINE 实体；门图块须为 INSERT 实体。
+      上的 LINE 或零宽直线型 LWPOLYLINE 实体；门图块须为 INSERT 实体。
     - 全部阈值（最小净宽、缺口范围、共线容差等）均可由命令行参数配置，
       见 --help。
 
 局限：
-    - 只认 LINE 实体；墙若画成 LWPOLYLINE、多段线或填充，本脚本
-      读不到，会漏测（TODO：把 LWPOLYLINE 拆段后纳入量测）。
+    - 支持模型空间及受限嵌套 INSERT 内的平面 LINE 与零宽直线型 LWPOLYLINE；
+      曲线、填充、阵列、非等比缩放和非平面图元返回 UNKNOWN。门标记与墙线共用嵌套坐标变换。
     - 门洞只认“共线墙段留缺口”的画法；墙段画成单线加门图块、
       或缺口两侧墙段不共线时，会漏测或误判，需人工复核。
     - 走道只认“两条平行长墙线”的画法；走道两侧墙线分段、
@@ -41,29 +42,30 @@
         [--overlap-min 2000] [--insert-radius 1500] [--json]
 
 退出码：
-    0 = 全部通过；1 = 发现问题（实测净宽小于最小净宽）；
-    2 = 文件/参数错误。
+    0 = 已识别候选未触发阈值；1 = 候选触发阈值；
+    2 = 文件/参数错误或输入不足。所有结果仍需工程复核。
 """
 
 import argparse
 import json
 import math
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dwg_common import iter_inserts, iter_lines, load_dxf
+from shapely.geometry import LineString, box
+from shapely.strtree import STRtree
+from wall_geometry import extract_wall_segments
+from dwg_common import (load_dxf,
+                        geometry_input_reasons, unknown_geometry)
 
-# 门图块命名正则：M + 两位宽（×100mm）+ 两位高，如 M1021 -> 名义宽 1000mm
-DOOR_BLOCK_RE = re.compile(r"^M(\d{2})(\d{2})$")
 
 METHOD_TEXT = (
     "量测方法：(a) 门洞净宽——WALL 图层上共线（方向夹角 < 1°、垂向偏移 < 50mm）"
-    "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度即实测净宽；"
-    "(b) 走道净宽——WALL 图层上平行线段对（方向夹角 < 1°）的垂向距离"
-    "（1000–3000mm），且沿线重叠投影长度 > 2000mm。"
+    "线段对之间沿线方向的缺口长度（600–2000mm），缺口长度是墙线间几何量，不是有效通行净宽；"
+    "(b) 走道净宽——WALL 图层上近似平行线段对（方向夹角 < 1°）的有限线段最短距离"
+    "（1000–3000mm），且双向纵向投影重叠均 > 2000mm；不是实际通行净宽。"
     "名义宽按 M + 两位数字 × 100 的行业惯例解析，如项目命名规则不同，"
     "请改图块属性或 --door-pattern。"
 )
@@ -111,9 +113,36 @@ def _perp_distance(point, origin, direction):
     )
 
 
-def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol):
+def gap_is_occupied(segments, tree, i, j, origin, direction, start, end):
+    """Reject a non-adjacent pair if a third collinear wall occupies its gap.
+
+    The small epsilon is for numerical coincidence only, not construction
+    tolerance. Near-but-distinct wall lines are not assumed to fill the gap.
+    """
+    eps = 1e-6
+    a = (origin[0]+direction[0]*start, origin[1]+direction[1]*start)
+    b = (origin[0]+direction[0]*end, origin[1]+direction[1]*end)
+    envelope = box(min(a[0],b[0])-eps, min(a[1],b[1])-eps,
+                   max(a[0],b[0])+eps, max(a[1],b[1])+eps)
+    for k in tree.query(envelope):
+        if k == i or k == j:
+            continue
+        u,v = segments[k]
+        if max(_perp_distance(u,origin,direction),
+               _perp_distance(v,origin,direction)) > eps:
+            continue
+        lo,hi = sorted((_project(u,origin,direction),_project(v,origin,direction)))
+        if min(hi,end)-max(lo,start) > eps:
+            return True
+    return False
+
+
+def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol, with_indices=False):
     """找共线墙段之间的缺口，返回 [(缺口长度, 缺口中点 (x, y)), ...]。"""
     openings = []
+    if not segments:
+        return openings
+    tree = STRtree([LineString(s) for s in segments])
     for i in range(len(segments)):
         p1, p2 = segments[i]
         d1, _ = _direction(p1, p2)
@@ -142,61 +171,66 @@ def find_door_openings(segments, gap_min, gap_max, angle_tol, offset_tol):
                 continue  # 投影重叠，无缺口
             if not (gap_min <= gap <= gap_max):
                 continue
+            if gap_is_occupied(segments, tree, i, j, p1, d1, gap_start, gap_end):
+                continue
             mid_t = (gap_start + gap_end) / 2.0
             mid = (p1[0] + d1[0] * mid_t, p1[1] + d1[1] * mid_t)
-            openings.append((round(gap, 1), (round(mid[0], 1), round(mid[1], 1))))
+            openings.append((gap, mid, i, j) if with_indices else (gap, mid))
     return openings
 
 
-def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol):
-    """找平行墙线对，返回 [垂向距离, ...]（去重：同一对线段只计一次）。"""
+def find_corridors(segments, dist_min, dist_max, overlap_min, angle_tol, with_indices=False):
+    """Screen near-parallel finite segments with symmetric overlap eligibility.
+
+    The reported quantity is the Euclidean minimum separation of two finite
+    segments, not normal clearance along a walking path or actual clear width.
+    Both longitudinal projection overlaps must exceed overlap_min. GEOS
+    computes segment distance without selecting an arbitrary reference wall.
+    """
     widths = []
+    lines = [LineString(s) for s in segments]
     for i in range(len(segments)):
-        p1, p2 = segments[i]
-        d1, _ = _direction(p1, p2)
+        p1,p2 = segments[i]
+        d1,l1 = _direction(p1,p2)
         if d1 is None:
             continue
-        a1 = _angle_deg(d1)
-        for j in range(i + 1, len(segments)):
-            q1, q2 = segments[j]
-            d2, _ = _direction(q1, q2)
+        for j in range(i+1,len(segments)):
+            q1,q2 = segments[j]
+            d2,l2 = _direction(q1,q2)
             if d2 is None:
                 continue
-            if _angle_diff(a1, _angle_deg(d2)) >= angle_tol:
+            if _angle_diff(_angle_deg(d1),_angle_deg(d2)) >= angle_tol:
                 continue
-            dist = _perp_distance(q1, p1, d1)
-            if not (dist_min <= dist <= dist_max):
+            t1,t2 = sorted((_project(q1,p1,d1),_project(q2,p1,d1)))
+            u1,u2 = sorted((_project(p1,q1,d2),_project(p2,q1,d2)))
+            overlap1 = min(l1,t2)-max(0,t1)
+            overlap2 = min(l2,u2)-max(0,u1)
+            if min(overlap1,overlap2) <= overlap_min:
                 continue
-            t1 = sorted((_project(p1, p1, d1), _project(p2, p1, d1)))
-            t2 = sorted((_project(q1, p1, d1), _project(q2, p1, d1)))
-            overlap = min(t1[1], t2[1]) - max(t1[0], t2[0])
-            if overlap <= overlap_min:
+            dist = lines[i].distance(lines[j])
+            if not math.isfinite(dist) or dist <= 0 or not dist_min <= dist <= dist_max:
                 continue
-            widths.append(round(dist, 1))
+            widths.append((dist,i,j) if with_indices else dist)
     return widths
 
 
-def nearest_nominal_width(inserts, midpoint, radius):
-    """取缺口中点 radius 内最近的 INSERT 图块，解析名义宽。
+def markers_near(markers, midpoint, radius):
+    ranked=[]
+    for marker in markers:
+        x,y=marker["anchor_xy_mm"]
+        dist=math.hypot(x-midpoint[0],y-midpoint[1])
+        if dist<=radius:
+            ranked.append((dist,marker))
+    return sorted(ranked,key=lambda item:item[0])
 
-    返回 (名义宽 mm 或 None, 图块名或 None)；最近图块名不匹配
-    M + 四位数字时，名义宽记为 None（即“未提供”）。
-    """
-    best = None
-    best_dist = None
-    for insert in inserts:
-        pos = insert.dxf.insert
-        dist = math.hypot(pos.x - midpoint[0], pos.y - midpoint[1])
-        if dist <= radius and (best_dist is None or dist < best_dist):
-            best = insert
-            best_dist = dist
-    if best is None:
-        return None, None
-    name = best.dxf.name
-    match = DOOR_BLOCK_RE.match(name)
-    if not match:
-        return None, name
-    return int(match.group(1)) * 100, name
+
+def nearest_door_marker(markers, midpoint, radius):
+    """Return nearest recognized marker, or None on an equal-distance tie."""
+    ranked=markers_near(markers,midpoint,radius)
+    if not ranked or (len(ranked)>1 and math.isclose(ranked[0][0],ranked[1][0],
+                                                        rel_tol=0,abs_tol=1e-6)):
+        return None
+    return {**ranked[0][1],"distance_to_gap_midpoint_mm":ranked[0][0]}
 
 
 def main(argv=None):
@@ -248,34 +282,61 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
     args = parser.parse_args(argv)
 
-    if args.min_width <= 0 or args.gap_min < 0 or args.gap_max <= args.gap_min:
-        print("错误：阈值参数非法（--min-width 须 > 0，须有 gap-min < gap-max）。",
-              file=sys.stderr)
-        return 2
+    numeric = (args.min_width, args.gap_min, args.gap_max, args.angle_tol,
+               args.offset_tol, args.corridor_min, args.corridor_max,
+               args.overlap_min, args.insert_radius)
+    if (not all(math.isfinite(x) for x in numeric)
+            or args.min_width <= 0 or args.gap_min < 0
+            or args.gap_max <= args.gap_min
+            or not 0 < args.angle_tol <= 90 or args.offset_tol <= 0
+            or not 0 <= args.corridor_min < args.corridor_max
+            or args.overlap_min < 0 or args.insert_radius <= 0):
+        return unknown_geometry(["阈值参数非法或非有限数"], args.json)
 
     doc = load_dxf(args.dxf)
-    wall_segments = [
-        _segment(line)
-        for line in iter_lines(doc)
-        if line.dxf.layer == args.wall_layer
-    ]
-    inserts = list(iter_inserts(doc))
+    reasons = geometry_input_reasons(doc)
+    if reasons:
+        return unknown_geometry(reasons, args.json)
+    markers = []
+    wall_segments, wall_sources, wall_reasons = extract_wall_segments(doc, args.wall_layer, door_markers=markers)
+    if wall_reasons:
+        return unknown_geometry(wall_reasons, args.json)
+    if not wall_segments:
+        return unknown_geometry(["墙线缺失"], args.json)
 
     issues = []
     hints = []
     door_results = []
-    for gap, mid in find_door_openings(
-        wall_segments, args.gap_min, args.gap_max, args.angle_tol, args.offset_tol
+    # Search below the ordinary gap window too, but require a nearby
+    # recognized door marker before treating a very small gap as a candidate.
+    # A marker is corroboration for screening, not proof of actual clear width.
+    for gap, mid, i, j in find_door_openings(
+        wall_segments, 0, args.gap_max, args.angle_tol, args.offset_tol,
+        with_indices=True
     ):
-        nominal, block_name = nearest_nominal_width(
-            inserts, mid, args.insert_radius
-        )
+        if gap <= 0:
+            continue
+        small_gap = gap < args.gap_min
+        if small_gap:
+            nearby = markers_near(markers, mid, min(150, gap / 2, args.insert_radius))
+            if len(nearby) != 1:
+                continue
+            # Use the same witness for eligibility and nominal-name evidence.
+            marker = {**nearby[0][1],"distance_to_gap_midpoint_mm":nearby[0][0]}
+        else:
+            marker = nearest_door_marker(markers, mid, args.insert_radius)
+        nominal = marker["nominal_mm"] if marker else None
+        block_name = marker["block"] if marker else None
         below_min = gap < args.min_width
         result = {
             "type": "door",
+            "source_segments": [wall_sources[i], wall_sources[j]],
             "measured_mm": gap,
+            "candidate_basis": "small_gap_with_door_marker" if small_gap else "wall_gap",
             "nominal_mm": nominal,
             "block": block_name,
+            "door_marker": marker,
+            "nominal_basis": "unscaled block name convention; proximity candidate only" if marker else None,
             "midpoint": list(mid),
             "below_min_width": below_min,
         }
@@ -292,29 +353,41 @@ def main(argv=None):
             )
 
     corridor_results = []
-    for width in find_corridors(
+    for width, i, j in find_corridors(
         wall_segments,
         args.corridor_min,
         args.corridor_max,
         args.overlap_min,
         args.angle_tol,
+        with_indices=True,
     ):
         below_min = width < args.min_width
         corridor_results.append(
-            {"type": "corridor", "measured_mm": width, "below_min_width": below_min}
+            {"type": "corridor", "measured_mm": width, "below_min_width": below_min,
+             "source_segments": [wall_sources[i], wall_sources[j]]}
         )
         if below_min:
             issues.append(
                 f"走道净宽 {width}mm 小于最小净宽 {args.min_width}mm"
             )
 
-    passed = not issues
+    if not door_results and not corridor_results:
+        return unknown_geometry(["未识别到门洞或走道候选；不能推断不存在或合规"], args.json)
+
+    passed = not issues  # Legacy field: candidate screening only.
 
     if args.json:
         print(
             json.dumps(
                 {
                     "passed": passed,
+                    "screening_status": "NO_FLAG" if passed else "FLAG",
+                    "compliance_status": "UNKNOWN",
+                    "scope": "模型空间及受限嵌套块中指定有效图层的直线墙线候选；不是有效通行净宽；候选范围外未检查",
+                    "wall_segment_count": len(wall_segments),
+                    "recognized_door_marker_count": len(markers),
+                    "candidate_counts": {"doors": len(door_results),
+                                         "corridors": len(corridor_results)},
                     "method": METHOD_TEXT,
                     "min_width_mm": args.min_width,
                     "doors": door_results,
@@ -354,7 +427,7 @@ def main(argv=None):
             for issue in issues:
                 print(f"  - {issue}")
         else:
-            print("结论：全部通过，门洞与走道净宽均不小于最小净宽。")
+            print("筛查：已识别候选未触发阈值；不代表有效通行净宽合规。")
 
     return 0 if passed else 1
 

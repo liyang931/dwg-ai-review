@@ -23,7 +23,7 @@
                      图纸空间 0 个实体
 
 用法：
-    python tests/make_test_dxf_v3.py
+    python tests/make_test_dxf_v3.py --output-dir <temporary-directory>
 """
 
 from pathlib import Path
@@ -136,6 +136,12 @@ def make_gates_mm():
 
 
 def main():
+    import argparse
+    global FIXTURES
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir",type=Path,required=True,
+                        help="explicit directory for generated synthetic fixtures")
+    FIXTURES = parser.parse_args().output_dir
     FIXTURES.mkdir(parents=True, exist_ok=True)
     make_semantics()
     make_semantics_ok()

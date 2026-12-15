@@ -14,14 +14,16 @@
 import json
 import math
 import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
-FIXTURES = ROOT / "tests" / "fixtures"
-PY = ROOT / ".venv" / "bin" / "python"
+FIXTURES = None
+_fixture_temp = None
+PY = sys.executable
 
 
 def run_script(script, *args):
@@ -37,8 +39,12 @@ def run_script(script, *args):
 
 def setUpModule():
     """生成全部测试夹具；生成失败则整个测试模块失败。"""
+    global FIXTURES, _fixture_temp
+    _fixture_temp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(_fixture_temp.cleanup)
+    FIXTURES = Path(_fixture_temp.name)
     proc = subprocess.run(
-        [str(PY), str(ROOT / "tests" / "make_test_dxf.py")],
+        [str(PY), str(ROOT / "tests" / "make_test_dxf.py"), "--output-dir", str(FIXTURES)],
         capture_output=True,
         text=True,
         timeout=120,

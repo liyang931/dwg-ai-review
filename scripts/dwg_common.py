@@ -94,3 +94,36 @@ def iter_lines(doc):
     for entity in doc.modelspace():
         if entity.dxftype() == "LINE":
             yield entity
+
+
+def geometry_input_reasons(doc):
+    """Conservative preflight for the current 2D model-space algorithms.
+
+    An empty list is only a necessary condition, not proof of completeness.
+    Do not attempt to resolve external file paths or execute drawing content.
+    """
+    reasons = []
+    if doc.header.get("$INSUNITS", 0) != MM_INSUNITS:
+        reasons.append("图纸单位非毫米或未指定；拒绝按毫米量测")
+    if any(block.block_record.is_xref for block in doc.blocks):
+        reasons.append("存在外部参照；当前算法未验证外参完整性")
+    # Includes block definitions, because unexpanded geometry may be required.
+    if any(e.dxftype() == "ACAD_PROXY_ENTITY"
+           for block in doc.blocks for e in block):
+        reasons.append("存在代理实体；当前算法未解析")
+    if not len(doc.modelspace()):
+        reasons.append("模型空间无实体")
+    return reasons
+
+
+def unknown_geometry(reasons, json_output=False):
+    """Exit 2 means no valid screening decision; never an engineering pass."""
+    import json
+    if json_output:
+        print(json.dumps({"passed": None, "screening_status": "UNKNOWN",
+                          "compliance_status": "UNKNOWN", "reasons": reasons},
+                         ensure_ascii=False, indent=2))
+    else:
+        print("待核实：未形成有效几何筛查结论：" + "；".join(reasons),
+              file=sys.stderr)
+    return 2

@@ -1,8 +1,8 @@
 """疏散距离检查：房间最不利点到最近出口的直线距离 vs GB 50016 表 3.7.4。
 
 用途：
-    对 ROOM 图层上每个闭合房间，计算其全部顶点到 EXIT 图层上最近出口
-    的欧氏直线距离，取顶点最大值作为该房间最不利值；报告逐房间最不利值
+    对 ROOM 图层上每个闭合房间，计算采样点到 EXIT 图层上最近出口候选
+    的欧氏直线距离，取采样最大值作为下界；报告逐房间采样值
     与全图最大值，并与内置的 GB 50016 表 3.7.4 限值对比，超限记问题。
 
 内置限值（单位 m；限值须以项目采用的 GB 50016 官方版本核对）：
@@ -22,9 +22,9 @@
     - 距离单位为毫米；限值按米换算后对比。
 
 局限：
-    目前只算房间顶点，真实最不利点可能落在边上（TODO：边采样）。
+    顶点、边中点和内部代表点采样仅给出候选直线距离最大值的下界。
     直线距离不等于实际疏散路径长度（未绕墙、未走楼梯），本检查只是
-    快速筛查：直线距离已超限则一定超限，直线距离未超限仍需按规范
+    快速筛查：直线距离超限是待核实线索，须先核对出口有效性、适用阈值与量测口径；未超限仍需按规范
     核对实际疏散路径；地下、高层等情形的楼梯间距离另按规范核查。
 
 用法：
@@ -32,8 +32,8 @@
         --floors 多层 [--room-layer ROOM] [--exit-layer EXIT] [--json]
 
 退出码：
-    0 = 全部通过；1 = 发现问题（疏散距离超限）；
-    2 = 文件/参数错误（组合不在内置表中、未找到房间或出口等）。
+    0 = 候选未触发阈值；1 = 候选触发阈值；
+    2 = 文件/参数错误或输入不足（组合不支持、未找到房间或出口等）。
 """
 
 import argparse
@@ -42,9 +42,11 @@ import math
 import sys
 from pathlib import Path
 
+from shapely.geometry import Polygon, Point
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dwg_common import load_dxf
+from dwg_common import load_dxf, geometry_input_reasons, unknown_geometry
 
 # GB 50016 表 3.7.4 疏散距离限值（单位：m）。
 # 注意：限值须以项目采用的 GB 50016 官方版本核对。
@@ -72,7 +74,7 @@ LIMITS_M = {
 }
 
 LIMITATION_TEXT = (
-    "局限：目前只算房间顶点，真实最不利点可能落在边上（TODO：边采样）；"
+    "局限：顶点、边中点和内部代表点采样仅给出候选直线距离最大值的下界；"
     "直线距离不等于实际疏散路径长度，本检查只是快速筛查，"
     "直线距离未超限仍需按规范核对实际疏散路径。"
     "限值须以项目采用的 GB 50016 官方版本核对。"
@@ -95,22 +97,26 @@ def list_legal_combinations():
 
 
 def find_rooms(doc, room_layer):
-    """返回 [(房间序号, [(x, y), ...] 顶点列表), ...]，只取闭合 LWPOLYLINE。"""
+    """Reject unsupported room geometry rather than silently dropping it."""
     rooms = []
     for entity in doc.modelspace():
-        if entity.dxftype() != "LWPOLYLINE":
-            continue
         if entity.dxf.layer != room_layer:
             continue
-        if not entity.closed:
-            print(
-                f"警告：{room_layer} 图层上有未闭合的 LWPOLYLINE，已跳过。",
-                file=sys.stderr,
-            )
-            continue
-        points = [(p[0], p[1]) for p in entity.get_points(format="xy")]
-        if len(points) >= 3:
-            rooms.append((len(rooms) + 1, points))
+        if entity.dxftype() != "LWPOLYLINE":
+            raise ValueError("房间图层存在不支持的实体")
+        if (not entity.closed or entity.dxf.elevation != 0
+                or tuple(entity.dxf.extrusion) != (0, 0, 1)):
+            raise ValueError("房间边界未闭合或不是默认 XY 平面")
+        raw = list(entity.get_points(format="xyb"))
+        if any(bulge != 0 for _, _, bulge in raw):
+            raise ValueError("房间曲线边界暂不支持")
+        points = [(x, y) for x, y, _ in raw]
+        if len(points) < 3 or not all(math.isfinite(v) for p in points for v in p):
+            raise ValueError("房间顶点不足或坐标非法")
+        polygon = Polygon(points)
+        if not polygon.is_valid or polygon.area <= 0:
+            raise ValueError("房间多边形无效或面积为零")
+        rooms.append((len(rooms) + 1, points))
     return rooms
 
 
@@ -138,6 +144,25 @@ def worst_vertex_distance(points, exits):
         )
         worst = max(worst, nearest)
     return worst
+
+
+def sampled_distance(points, exits):
+    """Lower bound on max nearest-candidate Euclidean distance, not a path.
+
+    Vertices, edge midpoints, an interior representative point, and the
+    centroid if covered by the polygon. No claim of exhaustive sampling.
+    """
+    polygon = Polygon(points)
+    samples = list(points)
+    for a, b in zip(points, points[1:] + points[:1]):
+        samples.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    for p in (polygon.representative_point(), polygon.centroid):
+        if polygon.covers(p):
+            samples.append((p.x, p.y))
+    witness = max(samples, key=lambda p: min(math.hypot(p[0]-x, p[1]-y)
+                                              for x, y in exits))
+    distance = min(math.hypot(witness[0]-x, witness[1]-y) for x, y in exits)
+    return distance, witness, len(samples)
 
 
 def main(argv=None):
@@ -187,27 +212,36 @@ def main(argv=None):
     limit_mm = limit_m * 1000.0
 
     doc = load_dxf(args.dxf)
-    rooms = find_rooms(doc, args.room_layer)
-    exits = find_exits(doc, args.exit_layer)
+    reasons = geometry_input_reasons(doc)
+    if reasons:
+        return unknown_geometry(reasons, args.json)
+    try:
+        rooms = find_rooms(doc, args.room_layer)
+        exits = find_exits(doc, args.exit_layer)
+    except ValueError as exc:
+        return unknown_geometry([str(exc)], args.json)
     if not rooms:
-        print(f"错误：{args.room_layer} 图层上未找到闭合的房间多段线。",
-              file=sys.stderr)
-        return 2
+        return unknown_geometry([f"{args.room_layer} 图层未识别闭合房间"], args.json)
     if not exits:
-        print(f"错误：{args.exit_layer} 图层上未找到出口（POINT 或 INSERT）。",
-              file=sys.stderr)
-        return 2
+        return unknown_geometry([f"{args.exit_layer} 图层未识别出口候选"], args.json)
+    if not all(math.isfinite(v) for _, points in rooms for p in points for v in p):
+        return unknown_geometry(["房间坐标非有限数"], args.json)
+    if not all(math.isfinite(v) for p in exits for v in p):
+        return unknown_geometry(["出口坐标非有限数"], args.json)
 
     room_results = []
     issues = []
     overall_max = 0.0
     for room_no, points in rooms:
-        worst = worst_vertex_distance(points, exits)
+        worst, witness, count = sampled_distance(points, exits)
         overall_max = max(overall_max, worst)
         over = worst > limit_mm
         room_results.append(
             {
                 "room": room_no,
+                "measurement_type": "sampled_euclidean_lower_bound",
+                "witness_xy_mm": list(witness),
+                "sample_count": count,
                 "worst_mm": round(worst, 1),
                 "worst_m": round(worst / 1000.0, 3),
                 "over_limit": over,
@@ -215,7 +249,7 @@ def main(argv=None):
         )
         if over:
             issues.append(
-                f"房间 {room_no} 最不利距离 {worst:.1f}mm（{worst / 1000:.2f}m）"
+                f"房间 {room_no} 采样距离下界 {worst:.1f}mm（{worst / 1000:.2f}m）"
                 f"超过限值 {limit_m}m"
             )
 
@@ -226,6 +260,10 @@ def main(argv=None):
             json.dumps(
                 {
                     "passed": passed,
+                    "screening_status": "NO_FLAG" if passed else "FLAG",
+                    "compliance_status": "UNKNOWN",
+                    "scope": "顶点、边中点及内部采样到最近出口候选的直线距离下界；未验证真实安全出口、全部点及实际路径",
+                    "candidate_counts": {"rooms": len(rooms), "exits": len(exits)},
                     "category": args.category,
                     "fire_rating": args.fire_rating,
                     "floors": args.floors,
@@ -250,11 +288,11 @@ def main(argv=None):
         for item in room_results:
             flag = "（超限）" if item["over_limit"] else ""
             print(
-                f"  房间 {item['room']}：最不利值 {item['worst_mm']}mm"
+                f"  房间 {item['room']}：采样下界 {item['worst_mm']}mm"
                 f"（{item['worst_m']}m）{flag}"
             )
         print(
-            f"全图最大值：{overall_max:.1f}mm（{overall_max / 1000:.2f}m）"
+            f"全图采样下界最大值：{overall_max:.1f}mm（{overall_max / 1000:.2f}m）"
             f"，限值 {limit_m}m"
         )
         if issues:
@@ -262,7 +300,7 @@ def main(argv=None):
             for issue in issues:
                 print(f"  - {issue}")
         else:
-            print("结论：全部通过，疏散距离未超限。")
+            print("筛查：采样下界未触发暂定阈值；不能判定疏散合规。")
 
     return 0 if passed else 1
 
