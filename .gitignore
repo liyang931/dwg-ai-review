@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Private field acceptance materials; prefer outside repository
+local-field-evaluation/
+
+# Operator-built, platform-local DWG reader (never commit)
+/native/runtime/
+/native/bin/
+/native/obj/

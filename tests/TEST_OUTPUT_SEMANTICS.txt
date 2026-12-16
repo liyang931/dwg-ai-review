@@ -1,0 +1,15 @@
+test_clean_drawing_no_warnings (tests.test_semantics.TestCheckSemanticsCli.test_clean_drawing_no_warnings) ... ok
+test_exit_zero_with_warnings (tests.test_semantics.TestCheckSemanticsCli.test_exit_zero_with_warnings) ... ok
+test_json_counts (tests.test_semantics.TestCheckSemanticsCli.test_json_counts) ... ok
+test_missing_file_exit_2 (tests.test_semantics.TestCheckSemanticsCli.test_missing_file_exit_2) ... ok
+test_block_name_beats_layer (tests.test_semantics.TestClassifyEntity.test_block_name_beats_layer) ... ok
+test_classify_drawing_counts (tests.test_semantics.TestClassifyEntity.test_classify_drawing_counts) ... ok
+test_clean_wall_before_wall (tests.test_semantics.TestClassifyEntity.test_clean_wall_before_wall) ... ok
+test_firewall_layer_before_wall (tests.test_semantics.TestClassifyEntity.test_firewall_layer_before_wall) ... ok
+test_unknown_default (tests.test_semantics.TestClassifyEntity.test_unknown_default) ... ok
+test_unknown_layer_names (tests.test_semantics.TestClassifyEntity.test_unknown_layer_names) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 2.941s
+
+OK

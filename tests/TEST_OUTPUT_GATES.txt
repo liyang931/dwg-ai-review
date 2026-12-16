@@ -1,0 +1,15 @@
+test_clean_drawing_no_warnings (tests.test_input_gates.TestInputGates.test_clean_drawing_no_warnings) ... ok
+test_duplicates_default_tolerance (tests.test_input_gates.TestInputGates.test_duplicates_default_tolerance) ... ok
+test_duplicates_tight_tolerance (tests.test_input_gates.TestInputGates.test_duplicates_tight_tolerance) ... ok
+test_exit_zero_always (tests.test_input_gates.TestInputGates.test_exit_zero_always) ... ok
+test_insunits_inches_warned (tests.test_input_gates.TestInputGates.test_insunits_inches_warned) ... ok
+test_missing_file_exit_2 (tests.test_input_gates.TestInputGates.test_missing_file_exit_2) ... ok
+test_nesting_depth (tests.test_input_gates.TestInputGates.test_nesting_depth) ... ok
+test_proxy_entity_count (tests.test_input_gates.TestInputGates.test_proxy_entity_count) ... ok
+test_space_counts (tests.test_input_gates.TestInputGates.test_space_counts) ... ok
+test_xref_blocks_and_inserts (tests.test_input_gates.TestInputGates.test_xref_blocks_and_inserts) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 6.479s
+
+OK

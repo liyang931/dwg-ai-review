@@ -1,0 +1,1 @@
+Public version: synthetic example cases only. Run python tests/evaluate_calibration.py for a fresh result. Legacy project evaluation data is not distributed.
